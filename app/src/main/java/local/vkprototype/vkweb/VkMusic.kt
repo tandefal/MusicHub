@@ -8,6 +8,9 @@ internal enum class MusicSource { MIX, COLLECTION, CHART, SEARCH, PLAYLIST, ARTI
 /** An artist as the service of the track knows it. */
 internal data class MusicArtist(val id: String, val name: String)
 
+/** The album of a track, whose [id] is the query of its page. */
+internal data class MusicAlbum(val id: String, val title: String)
+
 /** A card that opens another list: an artist, an album, a playlist or a person. Without a [list] there is nothing to open. */
 internal data class MusicCard(val list: MusicListKey?, val title: String, val note: String = "", val cover: String? = null)
 
@@ -28,6 +31,7 @@ internal data class MusicRow(
     val durationMs: Long? = null,
     // Empty when the service names none, as for a track a user has uploaded.
     val artists: List<MusicArtist> = emptyList(),
+    val album: MusicAlbum? = null,
 )
 
 internal data class OnlinePlayer(

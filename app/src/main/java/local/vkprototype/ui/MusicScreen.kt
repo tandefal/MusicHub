@@ -719,6 +719,20 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
             )
         }
     }
+    // The album of a track in its menu, but not on the page of that album, which is the list [shown].
+    val albumItem: @Composable (MusicRow, MusicListKey?, () -> Unit) -> Unit = { row, shown, close ->
+        val album = row.album?.let { MusicPage(row.service, MusicListKey(MusicSource.ALBUM, it.id), it.title, cover = row.cover) }
+        if (album != null && album.list != shown) {
+            DropdownMenuItem(
+                text = { Text("К альбому «${album.title}»", maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                leadingIcon = { Icon(AppIcons.MusicNote, null) },
+                onClick = {
+                    close()
+                    openPage(album)
+                },
+            )
+        }
+    }
     // «Скачать на телефон» or «Удалить с телефона» in the menu of a track.
     val offlineItem: @Composable (MusicRow, () -> Unit) -> Unit = { row, close ->
         val saved = favorites.firstOrNull { it.matches(row) }
@@ -1163,6 +1177,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                                         },
                                                                     )
                                                                     artistItems(row, title.takeIf { list == MusicSource.ARTIST }, close)
+                                                                    albumItem(row, shown?.list, close)
                                                                     offlineItem(row, close)
                                                                 }
                                                             }
@@ -1307,6 +1322,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                             )
                                                         }
                                                         artistItems(row, title.takeIf { list == MusicSource.ARTIST }, close)
+                                                        albumItem(row, shown?.list, close)
                                                         offlineItem(row, close)
                                                     }
                                                 }
@@ -1369,7 +1385,10 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                         onArtist = row?.artists?.singleOrNull()?.let { artist ->
                             { openPage(MusicPage(row.service, MusicListKey(MusicSource.ARTIST, artist.id), artist.name)) }
                         },
-                        artistMenu = if (row != null && row.service in services) ({ close -> artistItems(row, null, close) }) else null,
+                        artistMenu = if (row != null && row.service in services) ({ close ->
+                            artistItems(row, null, close)
+                            albumItem(row, null, close)
+                        }) else null,
                         lyrics = if (lyricsOpen && playingService != null) ({
                             LyricsView(lyrics, playingService, { nativePlayer?.position() ?: 0 }, { start ->
                                 // Rounded up: a tenth of a percent short is still the line before.

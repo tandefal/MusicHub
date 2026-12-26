@@ -50,6 +50,8 @@ pub struct Track {
     /// Those of `artist` the service knows; a track somebody has uploaded names none.
     pub artists: Vec<Artist>,
     pub album: Option<String>,
+    /// What the page of `album` is asked for by, the same as in its card.
+    pub album_id: Option<String>,
     pub cover: Option<String>,
     pub cover_large: Option<String>,
     /// Milliseconds, 0 when the service does not say.

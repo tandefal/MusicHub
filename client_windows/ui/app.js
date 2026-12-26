@@ -20,22 +20,41 @@ const SECTION = { recommended: 'home', recent: 'home', playlist: 'playlists', fr
 const FILTERED = { library: 'Поиск в моей музыке...', friends: 'Имя или ссылка на страницу' };
 let current = {};
 let leave = [];
-const visited = [];
+/** Where the user came from and, after a way back, where the way forward leads. */
+const [visited, ahead] = [[], []];
+/** The page as it is left: with the words in the field and its place. */
+const left = () => ({ ...current, typed: current.name === 'search' ? current.params.query : query.value, top: page.scrollTop });
 
-function go(name, params = {}) {
-  if (current.name && !(current.name === 'search' && name === 'search')) visited.push({ ...current, typed: query.value, top: page.scrollTop });
+/** `instead`: the page that is open is gone, and no way may lead back to it. */
+function go(name, params = {}, instead = false) {
+  // Other words in the search or the section that is open already are no step.
+  const same = current.name === name && (name === 'search' || MENU[name]);
+  if (current.name && !same && !instead) visited.push(left());
+  ahead.length = 0;
   if (FILTERED[name]) query.value = '';
   current = { name, params };
   show();
 }
 
-/** To the page before, as it was left: with the words in the field and at the same place. */
-function goBack() {
-  const last = visited.pop();
-  if (!last) return;
-  query.value = last.typed;
-  current = last;
-  show(last.top, true);
+function turn(from, to) {
+  const next = from.pop();
+  if (!next) return;
+  to.push(left());
+  query.value = next.typed;
+  current = next;
+  show(next.top, true);
+}
+const goBack = () => turn(visited, ahead);
+
+/** The side buttons of a mouse. Back first closes what lies over the page; forward waits until nothing does. */
+function step(forward) {
+  const over = document.querySelector('.pane, dialog, #full:not([hidden]) .pop:not([hidden])');
+  if (forward) {
+    if (!over && full.hidden) turn(ahead, visited);
+  } else if (over) over.close();
+  else if (!full.hidden) isMini() ? setMini(false) : openFull(false);
+  else if (!settings.hidden) openSettings(false);
+  else goBack();
 }
 
 function show(top = 0, back = false) {
@@ -65,8 +84,8 @@ function show(top = 0, back = false) {
 
 on('open', ({ detail: [name, params] }) => {
   openFull(false);
-  // The rows of an artist lead to the page they stand on.
-  if (name === 'artist' && current.name === name && current.params.id === params.id) return;
+  // The rows of an artist or an album lead to the page they stand on.
+  if (params.id && current.name === name && current.params.id === params.id) return;
   go(name, params);
   if (name === 'search') {
     query.value = params.query;
@@ -80,22 +99,33 @@ on('marks', () => ['search', 'artist', 'album'].includes(current.name) && show(p
 const scheme = tool('sun', '', () => setLook({ theme: state.look.theme === 'dark' ? 'light' : 'dark' }), 'button.scheme');
 on('look', () => (state.look.theme === 'dark' ? setIcon(scheme, 'sun', 'Светлая тема') : setIcon(scheme, 'moon', 'Тёмная тема')));
 
+/* The side menu is made once and then only marked: made anew, the button under the pointer would blink. */
+const entry = (title, picture, onclick) => h('button', { type: 'button', title, onclick }, icon(picture), title);
+const sections = Object.entries(MENU).map(([name, [title, picture]]) => [name, entry(title, picture, () => go(name))]);
+const services = Object.keys(SERVICES).map((name) => [name, tool(name, SERVICES[name].full, () => {
+  setService(name);
+  if (!OF_SERVICE.includes(current.name)) go('home');
+}, 'button', { hidden: true })]);
+const gear = entry('Настройки', 'settings', () => openSettings(settings.hidden));
+$('pages').append(...sections.map(([, button]) => button));
+$('services').append(...services.map(([, button]) => button));
+$('more').append(gear, h('div.foot', entry('О приложении', 'info', about), scheme));
+
 function drawSide() {
-  const section = SECTION[current.name] ?? current.name;
-  const button = (name, title, picture, active, onclick) => h(active ? 'button.on' : 'button', { type: 'button', title, 'aria-current': active ? 'page' : null, onclick }, icon(picture), title);
-  $('pages').replaceChildren(...Object.entries(MENU).map(([name, [title, picture]]) => button(name, title, picture, section === name && settings.hidden, () => {
-    query.value = '';
-    go(name);
-  })));
+  const mark = (button, on) => {
+    button.classList.toggle('on', on);
+    button.ariaCurrent = on ? 'page' : null;
+  };
+  for (const [name, button] of sections) mark(button, settings.hidden && name === (SECTION[current.name] ?? current.name));
+  mark(gear, !settings.hidden);
   $('services').hidden = enabled().length < 2;
-  $('services').replaceChildren(...enabled().map((name) => {
-    const chosen = name === state.service;
-    return tool(name, SERVICES[name].full, () => {
-      setService(name);
-      if (!OF_SERVICE.includes(current.name)) go('home');
-    }, chosen ? 'button.on' : 'button', { 'aria-pressed': `${chosen}` });
-  }));
-  $('more').replaceChildren(button('settings', 'Настройки', 'settings', !settings.hidden, () => openSettings(settings.hidden)), h('div.foot', button('about', 'О приложении', 'info', false, about), scheme));
+  for (const [name, button] of services) {
+    button.hidden = !state.settings[name];
+    button.classList.toggle('on', name === state.service);
+    button.ariaPressed = `${name === state.service}`;
+  }
+  // After a click the space key pauses the music and does not press the button again.
+  document.querySelector('#side button:focus:not(:focus-visible)')?.blur();
 }
 
 on('service', () => {
@@ -197,8 +227,13 @@ $('minimize').onclick = () => frame.minimize();
 $('maximize').onclick = () => frame.toggleMaximize();
 $('close').onclick = () => frame.close();
 addEventListener('contextmenu', (event) => event.target.matches('input') || event.preventDefault());
+addEventListener('mouseup', (event) => {
+  if (![3, 4].includes(event.button)) return;
+  event.preventDefault();
+  step(event.button === 4);
+});
 addEventListener('keydown', (event) => {
-  const { key, ctrlKey } = event;
+  const { key, ctrlKey, altKey } = event;
   const free = !event.target.closest('input, button, dialog, [tabindex="0"]');
   if (ctrlKey && key === 'f') {
     if (isMini()) setMini(false);
@@ -207,6 +242,9 @@ addEventListener('keydown', (event) => {
     query.select();
   } else if (ctrlKey && key === 'ArrowRight' && event.target !== query) sound.next();
   else if (ctrlKey && key === 'ArrowLeft' && event.target !== query) sound.previous();
+  // The program of a mouse may send keys instead of its side buttons.
+  else if (key === 'BrowserBack' || (altKey && key === 'ArrowLeft')) step(false);
+  else if (key === 'BrowserForward' || (altKey && key === 'ArrowRight')) step(true);
   else if (key === ' ' && free) sound.toggle();
   else if (key === 'Escape' && !full.hidden && !document.querySelector('dialog, .menu')) isMini() ? setMini(false) : openFull(false);
   // The browser would reload or print the app.

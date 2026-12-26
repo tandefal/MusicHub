@@ -186,8 +186,9 @@ mod tests {
         let old = r#"{"key": "1_2", "title": "Ночь", "artist": "А", "album": null, "cover": null, "coverLarge": null, "duration": 61000, "accessKey": null, "trackId": 5,
             "original": false, "liked": false, "file": "C:\\Music\\a.mp3", "size": 5, "added": 1}"#;
         let mut saved: Saved = serde_json::from_str(old).unwrap();
-        assert!(saved.track.artists.is_empty() && saved.track.track_id == Some(5));
+        assert!(saved.track.artists.is_empty() && saved.track.album_id.is_none() && saved.track.track_id == Some(5));
         saved.track.artists.push(Artist { id: "7".into(), name: "А".into() });
+        saved.track.album_id = Some("-2000599016_9599016_f7e2".into());
         let again: Saved = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
         assert_eq!(again.track, saved.track);
     }

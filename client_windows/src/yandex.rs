@@ -370,6 +370,7 @@ fn track(item: &Value, base: Option<&Base>) -> Option<Track> {
         artist: line.join(", "),
         artists,
         album: text(&item["albums"][0]["title"]),
+        album_id: id_text(&item["albums"][0]["id"]),
         cover: cover(template, "400x400"),
         cover_large: cover(template, "1000x1000"),
         duration: item["durationMs"].as_u64().unwrap_or(0),
@@ -460,12 +461,13 @@ fn arrange(tracks: &mut [Track], ids: &[String]) {
     tracks.sort_by_cached_key(|track| ids.iter().position(|id| id == track.id()).unwrap_or(usize::MAX));
 }
 
-/// Gives the tracks of an album its title and picture where they have none or those of a stranger. The base has no picture for an
+/// Gives the tracks of an album its title, id and picture where they have none or those of a stranger. The base has no picture for an
 /// album Yandex still shows, and a track somebody has uploaded again stands there under another album.
 fn dress(tracks: &mut [Track], base: &Base, album: &Album, title: Option<&String>, cover: Option<&String>) {
     let strange = |track: &Track| !is_removed(track.id()) && base.name(track.id()).is_some_and(|name| !name.artists.is_empty());
     for track in tracks.iter_mut().filter(|track| (track.cover.is_none() || strange(track)) && album.tracks.iter().any(|id| id == track.id())) {
         track.album = title.cloned();
+        track.album_id = Some(album.id.clone());
         track.cover = cover.cloned();
         track.cover_large = None;
     }
@@ -531,14 +533,16 @@ mod tests {
 
     #[test]
     fn reads_a_track_and_its_cover() {
-        let item = json!({"id": 28123935, "title": "Ночь", "version": "Live", "artists": [{"id": 7, "name": "А"}, {"name": "Б"}], "albums": [{"title": "Альбом"}],
+        let item = json!({"id": 28123935, "title": "Ночь", "version": "Live", "artists": [{"id": 7, "name": "А"}, {"name": "Б"}], "albums": [{"id": 3193061, "title": "Альбом"}],
             "durationMs": 222220, "coverUri": "avatars.yandex.net/get-music-content/1/2.a.3-1/%%"});
         let found = track(&item, None).unwrap();
         assert_eq!((found.key.as_str(), found.title.as_str(), found.artist.as_str()), ("ym:28123935", "Ночь (Live)", "А, Б"));
         assert_eq!(found.artists, [Artist { id: "7".into(), name: "А".into() }], "the other one has no page");
+        assert_eq!((found.album.as_deref(), found.album_id.as_deref()), (Some("Альбом"), Some("3193061")));
         let again = json!({"id": 142464338, "title": "л&н", "artists": [{"id": 8, "name": "tkzwsize"}]});
         let again = track(&again, Some(&sample())).unwrap();
         assert_eq!((again.title.as_str(), again.artist.as_str(), again.artists[0].id.as_str()), ("Лиза, Настя", "CUPSIZE", "10946087"), "uploaded again under other names");
+        assert_eq!((again.album, again.album_id), (None, None));
         assert_eq!(found.cover.as_deref(), Some("https://avatars.yandex.net/get-music-content/1/2.a.3-1/400x400"));
         assert!(track(&json!({"id": "1", "title": "x", "available": false}), None).is_none());
         assert_eq!(cover(Some("evil.com/get/%%"), "400x400"), None);
@@ -601,7 +605,7 @@ mod tests {
         let rows = items(&answer["volumes"][0]).iter().filter_map(|item| track(item, Some(&base)));
         let page = album_page(&answer, rows.chain(known(&["600000001000195", "600000001000194"])).collect(), "11856084", Some(&base));
         assert_eq!(titles(page.tracks.iter().map(|track| &track.title)), "Интро, По необъятной, Буду, Всё в порядке, Новый");
-        assert_eq!((page.tracks[1].album.as_deref(), &page.tracks[1].cover), (Some("SYNONIM"), &page.cover), "the base has no picture of it");
+        assert_eq!((page.tracks[1].album.as_deref(), page.tracks[1].album_id.as_deref(), &page.tracks[1].cover), (Some("SYNONIM"), Some("11856084"), &page.cover), "the base has no picture of it");
         assert_eq!((page.title.as_deref(), page.total), (Some("SYNONIM"), Some(5)));
 
         let page = album_page(&Value::Null, known(&["600000001000052", "600000001000046", "600000001000047"]), "2000000004", Some(&base));
@@ -613,15 +617,15 @@ mod tests {
     #[test]
     fn a_track_uploaded_again_takes_the_picture_of_its_album() {
         let base = sample();
-        let item = |id: &str| json!({"id": id, "title": "Трек", "artists": [{"id": 8, "name": "tkzwsize"}], "albums": [{"title": "Чужой"}], "coverUri": "avatars.yandex.net/get-music-content/2/a.a.1-1/%%"});
+        let item = |id: &str| json!({"id": id, "title": "Трек", "artists": [{"id": 8, "name": "tkzwsize"}], "albums": [{"id": 5, "title": "Чужой"}], "coverUri": "avatars.yandex.net/get-music-content/2/a.a.1-1/%%"});
         let answer = json!({"id": 24720439, "title": "М******", "coverUri": "avatars.yandex.net/get-music-content/17659240/6634021c.a.24720439-4/%%"});
         let rows = ["110945099", "110945085"].iter().filter_map(|id| track(&item(id), Some(&base)));
         let page = album_page(&answer, rows.chain(base.removed("600000001000045").cloned()).collect(), "24720439", Some(&base));
         let [again, removed, ordinary] = &page.tracks[..] else { panic!("three tracks") };
-        assert_eq!((again.title.as_str(), again.artist.as_str(), again.album.as_deref()), ("Папик", "CUPSIZE", Some("Малышка")));
+        assert_eq!((again.title.as_str(), again.artist.as_str(), again.album.as_deref(), again.album_id.as_deref()), ("Папик", "CUPSIZE", Some("Малышка"), Some("24720439")));
         assert_eq!((&again.cover, &again.cover_large), (&page.cover, &None), "and nothing of the stranger's in the big player");
         assert!(again.cover.as_ref().unwrap().ends_with("2000000004.png") && removed.cover == again.cover);
-        assert_eq!((ordinary.id(), ordinary.album.as_deref()), ("110945099", Some("Чужой")));
+        assert_eq!((ordinary.id(), ordinary.album.as_deref(), ordinary.album_id.as_deref()), ("110945099", Some("Чужой"), Some("5")));
         assert!(ordinary.cover_large.as_ref().unwrap().ends_with("/a.a.1-1/1000x1000"), "what the base does not name keeps its own");
     }
 

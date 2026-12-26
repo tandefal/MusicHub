@@ -264,6 +264,7 @@ function queue() {
 
 function equalizer() {
   const host = h('div.pop.sound', { hidden: true });
+  host.close = () => { host.hidden = true; };
   const draw = () => {
     const { on: active, gains } = player.equalizer;
     const set = (change) => { sound.setEqualizer({ on: true, ...change }); draw(); };
@@ -315,8 +316,9 @@ export function full(host, { close, mini, screen }) {
   on('mini', sign);
   on('queue', () => host.hidden || ahead.draw());
   on('time', () => host.hidden || words.follow());
+  // The side buttons of a mouse close it as a step back, and that comes later.
   addEventListener('pointerdown', (event) => {
-    if (!tones.host.hidden && !tones.host.contains(event.target) && !event.target.closest('.bottom')) tones.toggle();
+    if (event.button < 3 && !tones.host.hidden && !tones.host.contains(event.target) && !event.target.closest('.bottom')) tones.host.close();
   });
   on('look', () => host.hidden || bars.start());
   return () => { draw(); bars.start(); };

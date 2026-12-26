@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import local.vkprototype.vkweb.MusicAlbum
 import local.vkprototype.vkweb.MusicArtist
 import local.vkprototype.vkweb.MusicCard
 import local.vkprototype.vkweb.MusicListKey
@@ -43,9 +44,12 @@ internal class Original(val id: String, val audio: URI, val durationMs: Long?, v
 internal class TrueNames(val title: String?, val artists: List<MusicArtist>)
 
 /** An album of Yandex Music as it was: the ids of all its [tracks] in order. Without a [title] Yandex Music still tells the rest. */
-internal class OriginalAlbum(
+internal data class OriginalAlbum(
     val id: String, val title: String?, val date: String, val cover: String?, val artists: List<String>, val tracks: List<String>,
-)
+) {
+    /** Puts one of the [tracks] back into this album: Yandex Music may have it in one of whoever has uploaded it again. */
+    fun dress(row: MusicRow) = row.copy(cover = cover ?: row.cover, album = title?.let { MusicAlbum(id, it) } ?: row.album)
+}
 
 /** The base has numbers of its own for the tracks Yandex Music has removed; with one of them any request there fails. */
 internal fun isRemoved(yandexId: String): Boolean = (yandexId.toLongOrNull() ?: 0) >= 600_000_000_000_000
@@ -159,14 +163,15 @@ internal fun parseOriginals(list: String, table: String): Originals {
                     detail?.optJSONObject("__fckCensor")?.optString("lyrics")?.let(::baseLink))
             }
         }
-        val covers = HashMap<String, String?>()
+        val albumOf = HashMap<String, OriginalAlbum>()
         for ((id, album) in source.optJSONObject("albums").entries()) {
             val volumes = album.optJSONArray("volumes")
             val tracks = (0 until (volumes?.length() ?: 0)).flatMap { volumes?.optJSONArray(it).objects() }.map { it.opt("id").toString() }
             val cover = album.optString("coverUri").let { baseLink(it)?.toString() ?: yandexCover(it) }
-            albums[id] = OriginalAlbum(id, album.optString("title").takeIf(String::isNotEmpty), album.optString("releaseDate"), cover,
+            val known = OriginalAlbum(id, album.optString("title").takeIf(String::isNotEmpty), album.optString("releaseDate"), cover,
                 album.optJSONArray("artists").objects().map { it.opt("id").toString() }, tracks)
-            tracks.associateWithTo(covers) { cover }
+            albums[id] = known
+            tracks.associateWithTo(albumOf) { known }
         }
         // Tracks Yandex Music has renamed, lists under other artists or no longer has at all are named here.
         for ((id, detail) in details.entries()) {
@@ -174,7 +179,7 @@ internal fun parseOriginals(list: String, table: String): Originals {
             name(id, detail.optString("title"), detail.optJSONArray("artists").objects().map { it.optString("name") })
             val original = byId[id]?.takeIf { isRemoved(id) } ?: continue
             // What the base says of a track has the same names as the answers of Yandex Music.
-            parseYandexTrack(detail.put("id", id).put("durationMs", original.durationMs), 0)?.let { removed[id] = it.copy(cover = covers[id]) }
+            parseYandexTrack(detail.put("id", id).put("durationMs", original.durationMs), 0)?.let { removed[id] = albumOf[id]?.dress(it) ?: it }
         }
         for ((id, artist) in source.optJSONObject("artists").entries()) {
             val order = artist.optJSONObject("__fckCensor")?.optJSONArray("popular") ?: continue

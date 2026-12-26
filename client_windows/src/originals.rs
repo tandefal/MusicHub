@@ -49,6 +49,7 @@ pub struct Base {
 /// An album as it came out. Yandex may have lost some of its tracks or all of it, changed the title, or have it only under the
 /// name of somebody who has uploaded it again.
 pub struct Album {
+    pub id: String,
     pub title: Option<String>,
     pub cover: Option<String>,
     pub tracks: Vec<String>,
@@ -190,6 +191,7 @@ fn parse(list: &str, table: &str, lengths: HashMap<String, u64>) -> Result<Base>
         }
         for (id, album) in source["albums"].as_object().into_iter().flatten() {
             let album = Album {
+                id: id.clone(),
                 title: text(&album["title"]),
                 cover: album["coverUri"].as_str().and_then(cover),
                 tracks: items(&album["volumes"]).iter().flat_map(items).filter_map(|track| id_text(&track["id"])).collect(),
@@ -217,6 +219,7 @@ fn parse(list: &str, table: &str, lengths: HashMap<String, u64>) -> Result<Base>
                     artist: line.join(", "),
                     artists,
                     album: album.and_then(|album| album.title.clone()),
+                    album_id: album.map(|album| album.id.clone()),
                     cover: album.and_then(|album| album.cover.clone()),
                     duration: original.duration.unwrap_or(0),
                     original: true,
@@ -434,7 +437,7 @@ mod tests {
         let base = sample();
         let track = base.removed("600000001000047").unwrap();
         assert_eq!((track.key.as_str(), track.title.as_str(), track.artist.as_str(), track.duration), ("ym:600000001000047", "РЫТЬ", "FACE", 141_949));
-        assert_eq!(track.album.as_deref(), Some("SLIME"));
+        assert_eq!((track.album.as_deref(), track.album_id.as_deref()), (Some("SLIME"), Some("2000000004")));
         assert_eq!(track.cover.as_deref(), Some("https://s3.spb.sprinthost.ru/s3-1030490/covers/2000000004.jpg"));
         assert_eq!(track.artists, [Artist { id: "5330511".into(), name: "FACE".into() }]);
         assert!(track.original && base.find(track).is_some(), "it plays the original");

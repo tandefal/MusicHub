@@ -536,12 +536,14 @@ internal fun parseVkAudioRows(items: JSONArray, offset: Int): List<MusicRow> = b
         val title = versionedTitle(audio)
         if (owner == 0L || id <= 0L || title.isBlank()) continue
         val duration = audio.optInt("duration").coerceAtLeast(0)
-        val thumb = audio.optJSONObject("thumb") ?: audio.optJSONObject("album")?.optJSONObject("thumb")
+        val album = audio.optJSONObject("album")
+        val thumb = audio.optJSONObject("thumb") ?: album?.optJSONObject("thumb")
         add(MusicRow(owner.toString() + "_" + id, index + offset, title.take(300), audio.optString("artist").trim().take(300),
             String.format(Locale.ROOT, "%d:%02d", duration / 60, duration % 60), audio.opt("like") as? Boolean,
             vkPicture(thumb?.optString("photo_300")), audio.optString("access_key").takeIf(String::isNotBlank),
             audio.optLong("track_id").takeIf { it > 0 }, (duration * 1_000L).takeIf { it > 0 },
-            vkArtists(audio, "main_artists", "featured_artists")))
+            vkArtists(audio, "main_artists", "featured_artists"),
+            parseVkPlaylists(JSONArray(listOfNotNull(album))).firstOrNull()?.let { MusicAlbum(it.key, it.title) }))
     }
 }
 

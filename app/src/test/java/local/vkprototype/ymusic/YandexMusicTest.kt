@@ -6,6 +6,7 @@ import local.vkprototype.modules.parseOriginals
 import local.vkprototype.modules.service
 import local.vkprototype.modules.serviceId
 import local.vkprototype.vkweb.ListHead
+import local.vkprototype.vkweb.MusicAlbum
 import local.vkprototype.vkweb.MusicArtist
 import local.vkprototype.vkweb.MusicCard
 import local.vkprototype.vkweb.MusicListKey
@@ -51,6 +52,13 @@ class YandexMusicTest {
         assertEquals("CUPSIZE, Linkin Park, Без страницы, Ноль", row.artist)
         assertEquals(listOf(MusicArtist("10946087", "CUPSIZE"), MusicArtist("36800", "Linkin Park")), row.artists)
         assertEquals(emptyList<MusicArtist>(), parseYandexTrack(track, 0)!!.artists)
+    }
+
+    @Test fun aTrackNamesTheAlbumItIsFrom() {
+        fun album(albums: String) = parseYandexTrack(JSONObject(track.toString()).put("albums", JSONArray(albums)), 0)!!.album
+        assertEquals(MusicAlbum("21940", "Meteora (Bonus Edition)"), album("""[{"id":21940,"title":"Meteora","version":"Bonus Edition","year":2003}]"""))
+        for (none in listOf("[]", """[{"title":"Без номера"}]""", """[{"id":5,"title":" "}]""")) assertNull(none, album(none))
+        assertNull(parseYandexTrack(track, 0)!!.album)
     }
 
     // What the base had on 2026-12-26 of FACE, who has nothing left at Yandex Music, and of an album with one track left there.
@@ -102,7 +110,7 @@ class YandexMusicTest {
         assertEquals(listOf(Triple("43866796", "CA\$HEY (Deluxe)", "2026"), Triple("12760903", "BORN TO TRAP", "2020"),
             Triple("2000000030", "Удалённый альбом", "2020"), Triple("9532211", "SAY NO MO", "2019")), albums(page))
         // The base has no picture of an album Yandex Music still has.
-        assertEquals("https://avatars.yandex.net/get-music-content/1/a/400x400", page.covers["600000001000211"])
+        assertEquals("https://avatars.yandex.net/get-music-content/1/a/400x400", page.albums["600000001000211"]?.cover)
         assertEquals(listOf("129138833", "73486485"), parseYandexArtist("3879764", answer, given, null).ids)
         // The albums did not load.
         assertEquals(listOf("2000000030"), albums(parseYandexArtist("3879764", answer, null, base)).map { it.first })
@@ -147,7 +155,18 @@ class YandexMusicTest {
         val cover = "https://avatars.yandex.net/get-music-content/1/a/400x400"
         val trap = parseYandexAlbum(JSONObject("""{"title":"BORN TO TRAP","coverUri":"avatars.yandex.net/get-music-content/1/a/%%"}"""), base.album("12760903"))
         assertEquals(ListHead("BORN TO TRAP", cover), trap.head)
-        assertEquals(cover, trap.covers["600000001000211"])
+        val lost = trap.albums["600000001000211"]!!.dress(base.removed("600000001000211")!!)
+        assertEquals(cover to MusicAlbum("12760903", "BORN TO TRAP"), lost.cover to lost.album)
+    }
+
+    @Test fun aTrackUploadedAgainIsPutBackIntoItsAlbum() {
+        val again = parseYandexTrack(JSONObject("""{"id":110945085,"title":"Папик","albums":[{"id":5,"title":"Чужой"}],"coverUri":"avatars.yandex.net/get-music-content/2/b/%%"}"""), 0, base)!!
+        assertEquals(MusicAlbum("5", "Чужой"), again.album)
+        val answer = JSONArray("""[{"id":24720439,"title":"Censored","year":2023,"coverUri":"avatars.yandex.net/get-music-content/3/c/%%"}]""")
+        for (page in listOf(parseYandexArtist("10946087", JSONObject(), answer, base), parseYandexAlbum(answer.getJSONObject(0), base.album("24720439")))) {
+            val row = page.albums["110945085"]!!.dress(again)
+            assertEquals(MusicAlbum("24720439", "Еби меня, малышка") to "https://s3.spb.sprinthost.ru/b/covers/2000000004.png", row.album to row.cover)
+        }
     }
 
     @Test fun aSearchBringsTracksAndArtistsAndWhatTheBaseAdds() {

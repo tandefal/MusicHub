@@ -1,5 +1,6 @@
 package local.vkprototype.playback
 
+import local.vkprototype.vkweb.MusicAlbum
 import local.vkprototype.vkweb.MusicArtist
 import local.vkprototype.vkweb.MusicRow
 import local.vkprototype.vkweb.MusicSource
@@ -76,12 +77,13 @@ private const val KEPT_AFTER = 200
 private fun MusicRow.toJson() = JSONObject().put("key", key).put("index", index).put("title", title).put("artist", artist)
     .put("duration", duration).put("saved", saved).put("cover", cover).put("accessKey", accessKey).put("trackId", trackId)
     .put("durationMs", durationMs).put("artists", JSONArray(artists.map { JSONObject().put("id", it.id).put("name", it.name) }))
+    .put("album", album?.let { JSONObject().put("id", it.id).put("title", it.title) })
 
-/** A file of a version up to 0.8.0 names no artists. */
+/** A file of a version up to 0.8.0 names no artists, one of 0.9.0 no album. */
 private fun musicRow(json: JSONObject) = MusicRow(json.getString("key"), json.getInt("index"), json.getString("title"),
     json.getString("artist"), json.getString("duration"), json.opt("saved") as? Boolean,
     json.optString("cover").ifEmpty { null }, json.optString("accessKey").ifEmpty { null },
     json.optLong("trackId").takeIf { it > 0 }, json.optLong("durationMs").takeIf { it > 0 },
     json.optJSONArray("artists")?.let { artists ->
         List(artists.length()) { artists.getJSONObject(it).run { MusicArtist(getString("id"), getString("name")) } }
-    }.orEmpty())
+    }.orEmpty(), json.optJSONObject("album")?.run { MusicAlbum(getString("id"), getString("title")) })

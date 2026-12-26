@@ -13,10 +13,12 @@
   const [BIRDS, FROST] = [{ id: '11', name: 'Снегири' }, { id: '12', name: 'Мороз, Воевода' }];
   const card = (source, id, title, more = {}) => ({ source, id, title, count: null, cover: cover((title.length * 71) % 360), year: null, closed: false, ...more });
   const both = { artist: 'Снегири feat. Мороз, Воевода', artists: [BIRDS, FROST] };
-  const birds = (count, name, prefix) => many(count, name, prefix).map((known) => ({ ...known, artist: BIRDS.name, artists: [BIRDS] }));
-  const removed = [track('ym:600000001000001', 'Снегопад', 190, { original: true, ...both }), track('ym:600000001000002', 'Метель', 200, { original: true, artist: BIRDS.name, artists: [BIRDS] })];
-  const albums = [['Зимовка', 2024], ['Проталины', 2021], ['Первый снег', 2019], ['Гнездо', 2018], ['Иней', 2016], ['Стая', 2014], ['Рябина', 2012], ['Кормушка', 2010], ['Полёт', 2009], ['Лёд', 2007]]
+  const albums = [['Зимовка', 2024], ['Проталины', 2021], ['Первый снег', 2019], ['Гнездо', 2018], ['Иней', 2016], ['Стая', 2014], ['Рябина', 2012], ['Кормушка', 2010], ['Полёт над замёрзшим озером. Юбилейное издание', 2009], ['Лёд', 2007]]
     .map(([title, year], at) => card('album', `a${at}`, title, { year, count: 12 }));
+  const of = ({ id, title }) => ({ album: title, albumId: id });
+  /** Every tenth track is from the album with a long name. */
+  const birds = (count, name, prefix) => many(count, name, prefix).map((known, at) => ({ ...known, artist: BIRDS.name, artists: [BIRDS], ...of(albums[at % 10 === 4 ? 8 : 1]) }));
+  const removed = [track('ym:600000001000001', 'Снегопад', 190, { original: true, ...both, ...of(albums[2]) }), track('ym:600000001000002', 'Метель', 200, { original: true, artist: BIRDS.name, artists: [BIRDS], ...of(albums[2]) })];
   /** Friends and strangers are invented. Of a stranger VK may not say that the music is closed. */
   const friends = [['21', 'Анна Примерова'], ['22', 'Борис Пустой'], ['23', 'Вера Неизвестная'], ['24', 'Анна Закрытая', { closed: true }], ['25', 'Глеб Удалённый', { closed: true, cover: null }]]
     .map(([id, title, more]) => card('person', id, title, more));
@@ -63,7 +65,12 @@
         return { tracks, next: cursor ? null : '100', total: service === 'vk' ? null : 180 + back.length, title: BIRDS.name, cover: cover(210), cards: service === 'vk' || back.length ? albums : albums.filter(({ id }) => id !== 'a2') };
       }
       if (source === 'album' && query === 'a2' && service === 'yandex' && !back.length) return { tracks: [], total: 0 };
-      if (source === 'album') return { tracks: [...back, ...birds(10, 'С альбома', service === 'vk' ? '9_1' : 'ym:91')], total: 10 + back.length, title: 'Первый снег', cover: cover(150) };
+      if (source === 'album') {
+        const album = albums.find(({ id }) => id === query);
+        const tracks = [...(query === 'a2' ? back : []), ...birds(10, 'С альбома', service === 'vk' ? '9_1' : 'ym:91').map((known) => ({ ...known, ...of(album) }))];
+        // VK tells neither the name nor the cover together with the tracks.
+        return { tracks, total: tracks.length, ...(service !== 'vk' && { title: album.title, cover: cover(150) }) };
+      }
       if (source === 'person') {
         if (query === '23') refuse('closed', 'Музыка закрыта');
         return query === '22' ? { tracks: [], total: 0 } : { tracks: many(30, 'Любимая', '21_1'), total: 30, cards: [card('playlist', '21_5', 'Для пробежки', { count: 14 })] };

@@ -423,6 +423,7 @@ fn track(audio: &Value) -> Option<Track> {
         artist: text(&audio["artist"]).unwrap_or_default(),
         artists: ["main_artists", "featured_artists"].into_iter().flat_map(|part| artists(&audio[part])).collect(),
         album: text(&audio["album"]["title"]),
+        album_id: playlist(&audio["album"]).map(|album| album.id),
         cover: picture(&thumb["photo_300"]),
         cover_large: picture(&thumb["photo_600"]).or_else(|| picture(&thumb["photo_1200"])),
         duration: audio["duration"].as_u64().unwrap_or(0) * 1000,
@@ -639,11 +640,14 @@ mod tests {
     #[test]
     fn reads_a_track() {
         let audio = json!({"owner_id": -1, "id": 5, "title": " Ночь ", "subtitle": "Remix", "artist": "Кто-то", "duration": 61, "track_id": 77, "like": true,
-            "album": {"title": "Альбом", "thumb": {"photo_300": "https://a.userapi.com/1", "photo_600": "https://a.userapi.com/2"}}});
+            "album": {"id": 9599016, "owner_id": -2000599016, "access_key": "f7e2", "title": "Альбом", "thumb": {"photo_300": "https://a.userapi.com/1", "photo_600": "https://a.userapi.com/2"}}});
         let track = track(&audio).unwrap();
         assert_eq!((track.key.as_str(), track.title.as_str(), track.duration), ("-1_5", "Ночь (Remix)", 61_000));
         assert_eq!((track.album.as_deref(), track.cover_large.as_deref()), (Some("Альбом"), Some("https://a.userapi.com/2")));
+        assert_eq!(track.album_id.as_deref(), Some("-2000599016_9599016_f7e2"));
         assert!(track.liked && track.artists.is_empty(), "uploaded by somebody");
+        let upload = super::track(&json!({"owner_id": 1, "id": 2, "title": "x"})).unwrap();
+        assert_eq!((upload.album, upload.album_id), (None, None));
         assert!(super::track(&json!({"owner_id": 1, "id": 0, "title": "x"})).is_none());
     }
 
@@ -673,7 +677,7 @@ mod tests {
                 {"id": "PUlQVA8GR0R4", "data_type": "music_playlists", "playlists_ids": ["-2000818990_14818990"]}]}]},
             "artists": [{"name": "Daft Punk", "domain": "daftpunk", "id": me, "photo": [{"url": "https://sun9-50.vkuserphoto.ru/750.jpg", "width": 750}, {"url": "https://sun9-50.vkuserphoto.ru/375.jpg", "width": 375}]}],
             "audios": [audio(79089981, json!({"title": "End Of Line (feat. TRS-80)", "artist": "Daft Punk feat. TRS-80", "featured_artists": [{"name": "TRS-80", "domain": "2032080518812886728", "id": "2032080518812886728"}]})),
-                audio(44014835, json!({"subtitle": "Radio Edit"}))],
+                audio(44014835, json!({"subtitle": "Radio Edit", "album": {"id": 14818990, "owner_id": -2000818990, "access_key": "6e02fd10b8af0ac6a5", "title": "Homework (25th Anniversary Edition)"}}))],
             "playlists": [homework, album(540339, "Starboy", json!({"name": "The Weeknd", "domain": "1889162497591698155", "id": "1889162497591698155"})), album(24878146, "Techno Trance", json!({"name": "Various Artists"}))]});
         let page = artist_page(&answer);
         assert_eq!((page.title.as_deref(), page.cover.as_deref()), (Some("Daft Punk"), Some("https://sun9-50.vkuserphoto.ru/375.jpg")));
@@ -682,6 +686,7 @@ mod tests {
         assert_eq!(page.cards.len(), 1, "not the albums of others");
         let card = &page.cards[0];
         assert_eq!((card.source, card.id.as_str(), card.title.as_str(), card.year), (Source::Album, "-2000818990_14818990_6e02fd10b8af0ac6a5", "Homework (25th Anniversary Edition)", Some(1997)));
+        assert_eq!((page.tracks[0].album_id.as_ref(), page.tracks[0].album.as_ref()), (Some(&card.id), Some(&card.title)), "a track and a card lead to one page");
 
         let next = page.next.unwrap();
         assert_eq!(next, "PUlQVA8GR0R3 PUlYVA8FW1Y7");

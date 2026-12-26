@@ -53,7 +53,7 @@ internal class YandexMusic(context: Context, scope: CoroutineScope, originals: (
             MusicSource.COLLECTION, MusicSource.PLAYLIST, MusicSource.ARTIST, MusicSource.ALBUM -> {
                 val list = ids[key].takeIf { offset > 0 } ?: readIds(key)
                 val rows = api { it.tracks(list.ids.drop(offset).take(PAGE)) }
-                VkListPage(rows.mapIndexed { index, row -> row.copy(index = offset + index, cover = list.covers[row.serviceId] ?: row.cover) },
+                VkListPage(rows.mapIndexed { index, row -> (list.albums[row.serviceId]?.dress(row) ?: row).copy(index = offset + index) },
                     VkCursor(offset + PAGE).takeIf { it.offset < list.ids.size }, list.head)
             }
             MusicSource.PERSON, MusicSource.PEOPLE -> throw IOException("Yandex Music has no lists of people here")

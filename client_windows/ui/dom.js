@@ -20,15 +20,20 @@ export function h(spec, props, ...children) {
   return node;
 }
 
-/** Each theme has a set of icons of its own under the same names. */
-export const sprite = () => (document.documentElement.dataset.style === 'glass' ? 'icons-glass.svg' : 'icons.svg');
+// Each theme has a set of icons of its own under the same names. Both stand in the page itself: an icon out of a file is drawn a frame
+// late, so whatever is made anew would blink.
+for (const [style, file] of [['glass', 'icons-glass.svg'], ['neon', 'icons.svg']]) {
+  const icons = await fetch(file).then((answer) => answer.text());
+  document.body.insertAdjacentHTML('beforeend', icons.replace('<svg', '<svg hidden').replaceAll('<symbol id="', `<symbol id="${style}-`));
+}
+export const sprite = () => (document.documentElement.dataset.style === 'glass' ? '#glass-' : '#neon-');
 
 export function icon(name, solid) {
   const svg = document.createElementNS(SVG, 'svg');
   svg.setAttribute('class', 'icon');
   svg.setAttribute('aria-hidden', 'true');
   const use = document.createElementNS(SVG, 'use');
-  use.setAttribute('href', `${sprite()}#${name}${solid ? '-solid' : ''}`);
+  use.setAttribute('href', `${sprite()}${name}${solid ? '-solid' : ''}`);
   svg.append(use);
   return svg;
 }
@@ -82,25 +87,27 @@ export function arrows(event, node) {
 /** items: { name, icon, run } or null for a line. */
 export function menu(event, items) {
   event.preventDefault();
-  document.querySelector('.menu')?.remove();
+  document.querySelector('.pane')?.close();
   const node = h('div.menu.pop', { role: 'menu' }, items.map((item) => item
     ? h('button', { type: 'button', role: 'menuitem', onclick: () => { close(); item.run(); } }, item.icon ? icon(item.icon) : null, h('span.cut', item.name))
     : h('hr')));
-  const close = () => { node.remove(); removeEventListener('pointerdown', outside, true); removeEventListener('keydown', keys, true); };
-  const outside = (event) => node.contains(event.target) || close();
+  // The menu lies on a pane over the whole window, so a click beside it closes it and reaches nothing else. The middle and the right
+  // button close it when they go down: the event of the right one comes later and opens the menu of what lay under the pane.
+  const aside = (event) => event.target === pane && close();
+  const pane = h('div.pane', { onclick: aside, onpointerdown: (event) => [1, 2].includes(event.button) && aside(event) }, node);
+  const close = pane.close = () => { pane.remove(); removeEventListener('keydown', keys, true); };
   const keys = (event) => {
     if (event.key === 'Escape') close();
     else if (!arrows(event, node)) return;
     event.preventDefault();
     event.stopPropagation();
   };
-  document.body.append(node);
+  document.body.append(pane);
   // From the keyboard there is no pointer, so the menu opens at the button.
   const from = event.clientX ? { x: event.clientX, y: event.clientY } : event.target.getBoundingClientRect();
   node.style.left = `${Math.max(8, Math.min(from.x, innerWidth - node.offsetWidth - 8))}px`;
   node.style.top = `${Math.max(8, Math.min(from.y, innerHeight - node.offsetHeight - 8))}px`;
   node.querySelector('button')?.focus({ preventScroll: true });
-  addEventListener('pointerdown', outside, true);
   addEventListener('keydown', keys, true);
 }
 

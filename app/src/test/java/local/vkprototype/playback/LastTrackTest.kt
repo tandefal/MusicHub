@@ -1,5 +1,6 @@
 package local.vkprototype.playback
 
+import local.vkprototype.vkweb.MusicAlbum
 import local.vkprototype.vkweb.MusicArtist
 import local.vkprototype.vkweb.MusicRow
 import local.vkprototype.vkweb.MusicSource
@@ -30,14 +31,15 @@ class LastTrackTest {
         assertEquals(listOf("last.json"), folder.root.list()?.toList())
     }
 
-    @Test fun theArtistsOfATrackAndTheNameOfItsListStay() {
+    @Test fun theArtistsAndTheAlbumOfATrackAndTheNameOfItsListStay() {
         val file = File(folder.root, "last.json")
-        val row = MusicRow("ym:7", 0, "Song", "A, B", "3:00", artists = listOf(MusicArtist("1", "A"), MusicArtist("2", "B")))
+        val row = MusicRow("ym:7", 0, "Song", "A, B", "3:00", artists = listOf(MusicArtist("1", "A"), MusicArtist("2", "B")),
+            album = MusicAlbum("24720439", "Album"))
         val album = LastTrack(MusicSource.ALBUM, "24720439", listOf(row), 0, null, false, 0, 180_000, "Album")
         album.write(file)
         assertEquals(album, LastTrack.read(file))
 
-        // Version 0.8.0 wrote neither.
+        // Version 0.8.0 wrote none of them.
         file.writeText("""{"source":"COLLECTION","query":"","rows":[{"key":"1_0","index":0,"title":"Song 0","artist":"Artist","duration":"3:00"}],
             "at":0,"next":200,"shuffle":false,"position":63000,"duration":180000}""")
         assertEquals(last(1, at = 0, next = 200), LastTrack.read(file))

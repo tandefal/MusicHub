@@ -1,5 +1,6 @@
 package local.vkprototype.modules
 
+import local.vkprototype.vkweb.MusicAlbum
 import local.vkprototype.vkweb.MusicArtist
 import local.vkprototype.vkweb.MusicCard
 import local.vkprototype.vkweb.MusicListKey
@@ -109,7 +110,9 @@ class OriginalsTest {
 
     @Test fun aRemovedTrackIsARowOfYandexMusic() {
         assertEquals(MusicRow("ym:600000001000093", 0, "БУРГЕР", "FACE", "2:10", cover = "https://s3.spb.sprinthost.ru/b/covers/2000000012.jpg",
-            durationMs = 130_000, artists = listOf(MusicArtist("5330511", "FACE"))), removed.removed("600000001000093"))
+            durationMs = 130_000, artists = listOf(MusicArtist("5330511", "FACE")), album = MusicAlbum("2000000012", "БУРГЕР")), removed.removed("600000001000093"))
+        // Of an album still at Yandex Music the base has no name, and some tracks are in none.
+        for (id in listOf("600000001000195", "600000001000047")) assertNull(id, removed.removed(id)!!.album)
         val row = removed.removed("600000001000047")!!
         assertTrue(row.removed)
         assertEquals(MusicService.YANDEX, row.service)

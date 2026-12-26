@@ -24,9 +24,17 @@ export const beat = () => h('div.beat', h('i'), h('i'), h('i'));
 /** The rows, the menus and the players know nothing of the pages, so the shell opens them. */
 const open = (name, params) => store.emit('open', [name, params]);
 const openArtist = (track, { id, name }) => open('artist', { service: serviceOf(track), source: 'artist', id, title: name });
+/** The way to the album of a track, as an item of its menu. Tracks saved by older versions have no id of it. */
+const albumItem = (track) => track.album && track.albumId && { name: `К альбому «${track.album}»`, icon: 'list-music',
+  // VK tells neither the name nor the cover of an album together with its tracks.
+  run: () => open('album', { service: serviceOf(track), source: 'album', id: track.albumId, title: track.album, cover: track.cover }) };
 
-/** The line of artists, where each one the service knows leads to a page. These are no buttons: a button that does not fit into
- *  its line is cut off as a whole, and a name should be cut like any text. */
+/** A name that leads to a page. It is no button: a button that does not fit into its line is cut off as a whole, and a name
+ *  should be cut like any text. */
+const link = (name, title, onclick, spec = 'a') => h(spec, { role: 'link', tabIndex: 0, title, onclick,
+  onkeydown: (event) => event.key === 'Enter' && event.target.click() }, name);
+
+/** The line of artists, where each one the service knows leads to a page. */
 export function artists(track) {
   let rest = track.artist;
   const line = [];
@@ -34,11 +42,15 @@ export function artists(track) {
   for (const artist of track.artists ?? []) {
     const at = rest.indexOf(artist.name);
     if (at < 0) continue;
-    line.push(rest.slice(0, at), h('a.artist', { role: 'link', tabIndex: 0, title: `К исполнителю ${artist.name}`,
-      onclick: () => openArtist(track, artist), onkeydown: (event) => event.key === 'Enter' && event.target.click() }, artist.name));
+    line.push(rest.slice(0, at), link(artist.name, `К исполнителю ${artist.name}`, () => openArtist(track, artist), 'a.artist'));
     rest = rest.slice(at + artist.name.length);
   }
   return [...line, rest];
+}
+
+function album(track) {
+  const item = albumItem(track);
+  return item ? link(track.album, item.name, item.run) : track.album ?? '';
 }
 
 /** Rows on the screen redraw what can change in them. */
@@ -93,6 +105,7 @@ export function trackMenu(event, track, playlist) {
     likeable(track) && { name: likeName(track), icon: 'heart', run: () => toggleLike(track) },
     ...(track.artists ?? []).map((artist) => ({ name: `К исполнителю ${artist.name}`, icon: 'circle-user-round', run: () => openArtist(track, artist) })),
     !track.artists?.length && track.artist && { name: `Найти «${track.artist}»`, icon: 'search', run: () => open('search', { query: track.artist, tab: serviceOf(track) }) },
+    albumItem(track),
     ...downloadItems(track),
   ].filter(Boolean));
 }
@@ -124,7 +137,8 @@ export function row(track, at, { tracks, from, short, numbers, playlist, service
     role: 'row',
     tabIndex: 0,
     onclick: (event) => {
-      if (event.target.closest('button, a')) return;
+      // The button has done its work by now and may have replaced the icon that was clicked, but the path of the event stays.
+      if (event.composedPath().some((node) => node.matches?.('button, a'))) return;
       if (isCurrent(track)) return toggle();
       const all = tracks();
       play(all, Math.max(0, all.findIndex((other) => other.key === track.key)), from);
@@ -134,7 +148,7 @@ export function row(track, at, { tracks, from, short, numbers, playlist, service
     },
     oncontextmenu: (event) => trackMenu(event, track, playlist),
   }, h('div.track', about), short ? [h('span.dimmer', clock(track.duration)), add] : [
-    h('span.dimmer.cut', artists(track)), h('span.dimmer.cut', track.album ?? ''), h('span', track.duration ? clock(track.duration) : ''),
+    h('span.dimmer.cut', artists(track)), h('span.dimmer.cut', album(track)), h('span', track.duration ? clock(track.duration) : ''),
     h('div.actions', heart, load,
       tool('ellipsis', 'Ещё', (event) => trackMenu(event, track, playlist)))]);
   node.key = track.key;

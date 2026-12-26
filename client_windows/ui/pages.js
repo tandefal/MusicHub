@@ -219,7 +219,7 @@ const LISTS = {
 function playlist(context) {
   const { page, params, go, listen } = context;
   const own = state.playlists.find((playlist) => playlist.id === params.id);
-  if (!own && !params.service) return go('playlists');
+  if (!own && !params.service) return go('playlists', {}, true);
   const source = !own && list(params.service, params.source, params.id);
   const [name, call, blank] = LISTS[own ? 'playlist' : params.source];
   const tracks = () => (own ? own.tracks : source.tracks);
@@ -241,7 +241,7 @@ function playlist(context) {
           own && tool('trash-2', 'Удалить плейлист', async () => {
             if (!await ask({ title: 'Удалить плейлист?', text: `«${own.title}» исчезнет, сами треки останутся в сервисах.`, action: 'Удалить' })) return;
             state.playlists = state.playlists.filter((other) => other !== own);
-            go('playlists');
+            go('playlists', {}, true);
             keepPlaylists();
           }))));
     }, listen, 'list playlists'),

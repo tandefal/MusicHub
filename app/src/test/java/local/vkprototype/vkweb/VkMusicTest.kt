@@ -171,6 +171,7 @@ class VkMusicTest {
              "featured_artists":[{"name":"TRS-80","domain":"2032080518812886728","id":"2032080518812886728"}],
              "thumb":{"photo_300":"https://sun1-20.vkuserphoto.ru/impg/a.jpg?size=300x300"}},
             {"artist":"Daft Punk","id":5834597,"owner_id":-2001834597,"title":"One More Time","subtitle":"Radio Edit","duration":320,
+             "album":{"id":199109,"owner_id":-2000199109,"access_key":"a1","title":"Harder, Better, Faster, Stronger (Live)","thumb":{"photo_300":"https://sun9-39.vkuserphoto.ru/impg/h.jpg"}},
              "main_artists":[{"name":"Daft Punk","domain":"6749485843676900230","id":"6749485843676900230"}]}],
          "playlists":[
             {"id":199109,"owner_id":-2000199109,"type":"album","title":"Harder, Better, Faster, Stronger","subtitle":"Live","year":2010,"count":2,"access_key":"a1",
@@ -196,6 +197,8 @@ class VkMusicTest {
             MusicCard(MusicListKey(MusicSource.ALBUM, "-2000199109_199109_a1"), "Harder, Better, Faster, Stronger (Live)", "2010", "https://sun9-39.vkuserphoto.ru/impg/h.jpg"),
             MusicCard(MusicListKey(MusicSource.ALBUM, "-2000144539_144539_b2"), "Human After All", "2005"),
         ), page.head?.cards)
+        // A track opens the same page as the card of its album.
+        assertEquals(page.head!!.cards.first().let { MusicAlbum(it.list!!.query, it.title) }, page.rows.first().album)
 
         artistPage.getJSONObject("catalog").getJSONArray("sections").getJSONObject(0).getJSONArray("blocks").remove(2)
         assertEquals(emptyList<MusicRow>(), parseVkArtist(artistPage).rows)
@@ -208,6 +211,7 @@ class VkMusicTest {
         val upload = parseVkAudioRows(org.json.JSONArray("""[{"owner_id":7,"id":1,"title":"Live","artist":"Daft Punk","duration":60}]"""), 0).single()
         assertEquals("Daft Punk", upload.artist)
         assertEquals(emptyList<MusicArtist>(), upload.artists)
+        assertNull(upload.album)
     }
 
     @Test fun aSearchLinksToItsArtistsAndNotToCurators() {

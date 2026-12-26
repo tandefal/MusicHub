@@ -35,6 +35,6 @@ export function setLook(change) {
   root.style.setProperty('--accent', color);
   // Bright accents get dark letters.
   root.style.setProperty('--on-accent', luminance(color) > 0.36 ? '#000' : '#fff');
-  for (const use of document.querySelectorAll('use')) use.setAttribute('href', use.getAttribute('href').replace(/^[^#]*/, sprite()));
+  for (const use of document.querySelectorAll('use')) use.setAttribute('href', use.getAttribute('href').replace(/^#[a-z]+-/, sprite()));
   emit('look');
 }
