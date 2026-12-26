@@ -86,29 +86,39 @@ export function arrows(event, node) {
 
 /** items: { name, icon, run } or null for a line. */
 export function menu(event, items) {
+  const pane = popup(event, h('div.menu.pop', { role: 'menu' }, items.map((item) => item
+    ? h('button', { type: 'button', role: 'menuitem', onclick: () => { pane.close(); item.run(); } }, item.icon ? icon(item.icon) : null, h('span.cut', item.name))
+    : h('hr'))));
+}
+
+/** Opens the node at the pointer or above the box `over`, that of a button. After the node has changed its size, `place` of what comes
+ *  back puts it right again. */
+export function popup(event, node, over) {
   event.preventDefault();
   document.querySelector('.pane')?.close();
-  const node = h('div.menu.pop', { role: 'menu' }, items.map((item) => item
-    ? h('button', { type: 'button', role: 'menuitem', onclick: () => { close(); item.run(); } }, item.icon ? icon(item.icon) : null, h('span.cut', item.name))
-    : h('hr')));
-  // The menu lies on a pane over the whole window, so a click beside it closes it and reaches nothing else. The middle and the right
+  // It lies on a pane over the whole window, so a click beside it closes it and reaches nothing else. The middle and the right
   // button close it when they go down: the event of the right one comes later and opens the menu of what lay under the pane.
   const aside = (event) => event.target === pane && close();
   const pane = h('div.pane', { onclick: aside, onpointerdown: (event) => [1, 2].includes(event.button) && aside(event) }, node);
-  const close = pane.close = () => { pane.remove(); removeEventListener('keydown', keys, true); };
+  const close = pane.close = () => { pane.remove(); removeEventListener('keydown', keys, true); pane.dispatchEvent(new Event('close')); };
   const keys = (event) => {
     if (event.key === 'Escape') close();
-    else if (!arrows(event, node)) return;
+    else if (!node.matches('.menu') || !arrows(event, node)) return;
     event.preventDefault();
     event.stopPropagation();
   };
   document.body.append(pane);
   // From the keyboard there is no pointer, so the menu opens at the button.
   const from = event.clientX ? { x: event.clientX, y: event.clientY } : event.target.getBoundingClientRect();
-  node.style.left = `${Math.max(8, Math.min(from.x, innerWidth - node.offsetWidth - 8))}px`;
-  node.style.top = `${Math.max(8, Math.min(from.y, innerHeight - node.offsetHeight - 8))}px`;
+  pane.place = () => {
+    const { x, y } = over ? { x: over.right > node.offsetWidth ? over.right - node.offsetWidth : over.left, y: over.top - node.offsetHeight - 10 } : from;
+    node.style.left = `${Math.max(8, Math.min(x, innerWidth - node.offsetWidth - 8))}px`;
+    node.style.top = `${Math.max(8, Math.min(y, innerHeight - node.offsetHeight - 8))}px`;
+  };
+  pane.place();
   node.querySelector('button')?.focus({ preventScroll: true });
   addEventListener('keydown', keys, true);
+  return pane;
 }
 
 /** Resolves with the text of the input, with true without one, or with null when cancelled. */

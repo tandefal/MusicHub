@@ -195,8 +195,10 @@ function about() {
 
 /* Players */
 const drawFull = panels.full(full, { close: () => openFull(false), mini: () => setMini(!document.body.classList.contains('mini')), screen: async () => frame.setFullscreen(!(await frame.isFullscreen())) });
-async function openFull(open) {
+/** Its words of the song are there unless it is the `small` one. */
+async function openFull(open, small = isMini()) {
   full.hidden = !open;
+  sound.showWords(open && !small);
   if (open) drawFull();
   else if (await frame.isFullscreen()) frame.setFullscreen(false);
 }
@@ -207,11 +209,12 @@ let overPages = false;
 const isMini = () => document.body.classList.contains('mini');
 async function setMini(on) {
   if (on) overPages = full.hidden;
-  if (on && overPages) await openFull(true);
+  if (on && overPages) await openFull(true, true);
   document.body.classList.toggle('mini', on);
   emit('mini');
   await invoke('set_mini', { on }).catch(complain);
   if (!on && overPages) openFull(false);
+  sound.showWords(!full.hidden && !on);
 }
 // All of it can be dragged, but for the buttons, and a double click brings the big window back.
 addEventListener('mousedown', (event) => {

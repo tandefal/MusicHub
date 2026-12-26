@@ -9,7 +9,10 @@ mod lyrics;
 mod model;
 mod net;
 mod originals;
+mod relay;
 mod settings;
+mod speaker;
+mod talk;
 mod transport;
 mod tray;
 mod updates;
@@ -26,12 +29,14 @@ use originals::{Base, Originals};
 use serde::Serialize;
 use serde_json::{Value, json};
 use settings::{Secrets, Settings};
+use speaker::Speaker;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
+use talk::{Ask, Order, Play, Read, Talk};
 use tauri::http::{Response, StatusCode, header};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindowBuilder, WindowEvent};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 use updates::Updates;
 use vk::Vk;
 use yandex::Yandex;
@@ -50,6 +55,11 @@ struct Hub {
     originals: Originals,
     library: Library,
     player: Player,
+    /// The speakers the page has been told of, and the talk with the one that is the player.
+    speakers: Mutex<Vec<Speaker>>,
+    talk: Mutex<Option<Talk>>,
+    /// Wakes up when the user no longer waits for the speaker that is being called.
+    hung_up: Notify,
     updates: Updates,
 }
 
@@ -69,6 +79,9 @@ impl Hub {
             originals: Originals::new(folder.join("originals")),
             library: Library::new(&folder),
             player: Player::default(),
+            speakers: Mutex::default(),
+            talk: Mutex::default(),
+            hung_up: Notify::new(),
             updates: Updates::new(),
             settings: RwLock::new(settings),
             changed: Notify::new(),
@@ -161,6 +174,15 @@ impl Hub {
         Ok(saved)
     }
 
+    /// The words the player shows: those on the disk first.
+    async fn lyrics(&self, app: &AppHandle, track: &Track) -> Result<Option<Lyrics>> {
+        if let Some(words) = self.library.words(&track.key) {
+            return Ok(Some(words));
+        }
+        self.online()?;
+        self.words(app, track).await
+    }
+
     async fn words(&self, app: &AppHandle, track: &Track) -> Result<Option<Lyrics>> {
         if self.has_original(track) && let Some(words) = self.originals.words(track).await {
             return Ok(Some(words));
@@ -185,6 +207,13 @@ impl Hub {
                 self.player.forget(&saved.track.key);
                 let _ = app.emit("saved", ());
             }
+        }
+    }
+
+    /// Without a speaker nobody waits for the order.
+    fn order(&self, order: Order) {
+        if let Some(talk) = &*self.talk.lock().unwrap() {
+            talk.order(order);
         }
     }
 
@@ -337,16 +366,74 @@ struct Prepared {
 #[tauri::command]
 async fn prepare(app: AppHandle, hub: State<'_, Hub>, track: Track, fresh: bool) -> Result<Prepared> {
     let sound = hub.sound(&app, &track, fresh).await?;
+    if hub.talk.lock().unwrap().is_some() {
+        let sound = sound.clone();
+        tauri::async_runtime::spawn(async move { sound.read_ahead().await });
+    }
     Ok(Prepared { url: format!("http://stream.localhost/{}", sound.id), original: sound.original, file: sound.is_file() })
+}
+
+/// The speakers of the Yandex account.
+#[tauri::command]
+async fn speakers(hub: State<'_, Hub>) -> Result<Vec<Speaker>> {
+    hub.online()?;
+    let found = hub.yandex.speakers().await?;
+    hub.speakers.lock().unwrap().clone_from(&found);
+    Ok(found)
+}
+
+/// Makes the speaker the player and tells how loud it is. Without one the computer is the player again, and the speaker falls silent.
+#[tauri::command]
+async fn play_on(app: AppHandle, hub: State<'_, Hub>, id: Option<String>) -> Result<f64> {
+    let Some(id) = id else {
+        *hub.talk.lock().unwrap() = None;
+        return Ok(0.0);
+    };
+    let speaker = hub.speakers.lock().unwrap().iter().find(|speaker| speaker.id == id).cloned();
+    let speaker = speaker.ok_or_else(|| Error::fault("Этой колонки нет в аккаунте"))?;
+    let known = (app.clone(), speaker.clone());
+    let ask: Ask = Arc::new(move || {
+        let (app, speaker) = known.clone();
+        Box::pin(async move { app.state::<Hub>().yandex.speaker_pass(&speaker).await })
+    });
+    let reader = app.clone();
+    let read: Read = Box::new(move |track| {
+        let app = reader.clone();
+        Box::pin(async move { app.state::<Hub>().lyrics(&app, &track).await.ok().flatten().unwrap_or_default() })
+    });
+    let (talk, volume) = tokio::select! {
+        answer = Talk::open(speaker, ask, read, move |news| drop(app.emit("speaker", news))) => answer?,
+        _ = hub.hung_up.notified() => return Err(Error::refusal("Подключение к колонке отменено")),
+    };
+    *hub.talk.lock().unwrap() = Some(talk);
+    Ok(volume)
+}
+
+/// Plays the track on the speaker from the place `at` and answers when it has begun there. `turn` comes back in the news of it.
+#[tauri::command]
+async fn speaker_play(app: AppHandle, hub: State<'_, Hub>, track: Track, at: u64, turn: u32) -> Result<()> {
+    let sound = hub.sound(&app, &track, false).await?;
+    let (begun, told) = oneshot::channel();
+    hub.order(Order::Play(Play { turn, track, sound, at, begun: Some(begun) }));
+    // Without an answer a pause or another track was faster.
+    told.await.unwrap_or(Ok(()))
+}
+
+/// Not async like the others: those run side by side, and an order must not overtake the one before it.
+#[tauri::command]
+fn speaker_order(hub: State<Hub>, order: Order) {
+    hub.order(order);
+}
+
+/// The user has closed the panel, and `play_on` need not call the speaker any longer.
+#[tauri::command]
+fn hang_up(hub: State<Hub>) {
+    hub.hung_up.notify_waiters();
 }
 
 #[tauri::command]
 async fn lyrics(app: AppHandle, hub: State<'_, Hub>, track: Track) -> Result<Option<Lyrics>> {
-    if let Some(words) = hub.library.words(&track.key) {
-        return Ok(Some(words));
-    }
-    hub.online()?;
-    hub.words(&app, &track).await
+    hub.lyrics(&app, &track).await
 }
 
 #[tauri::command]
@@ -538,13 +625,17 @@ fn main() {
     .invoke_handler(tauri::generate_handler![
         start, account, list, mark, playlists, friends, people, likes, like, prepare, lyrics, save, saved, remove, change, keep_playlists, pick_folder,
         sign_in, sign_out, reveal, open_page, check_update, load_update, window::set_mini, window::fade, tray::report, tray::playing, tray::choose,
-        install::plan, install::install, install::finish, install::restart
+        install::plan, install::install, install::finish, install::restart, speakers, play_on, speaker_play, speaker_order, hang_up
     ])
     .build(tauri::generate_context!())
     .expect("MusicHub не запустился")
     .run(|app, event| {
         if let RunEvent::ExitRequested { .. } = event {
             window::remember(app);
+            // The speaker would play on alone with what it has got.
+            if let Some(talk) = app.try_state::<Hub>().and_then(|hub| hub.talk.lock().unwrap().take()) {
+                tauri::async_runtime::block_on(talk.close());
+            }
         }
     });
 }

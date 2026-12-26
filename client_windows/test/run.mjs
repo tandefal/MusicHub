@@ -304,10 +304,10 @@ const CHECKS = {
     await until(`document.querySelectorAll('.row').length === 21`);
     check('the tab of a service shows its artists too', await run(`document.querySelectorAll('.tile.face').length === 2`));
     await click('.row:nth-child(2)', '', 'right');
-    check('the menu of a track leads to its artist and its album', (await names()).includes('Мне нравится,К исполнителю Снегири,К альбому «Проталины»,Скачать'), await names());
+    check('the menu of a track leads to its artist and its album', (await names()).includes('Мне нравится,К исполнителю Снегири,К альбому «Проталины»,Играть на колонке,Скачать'), await names());
     await key('Escape', 27);
     await click('.row', 'Снегопад', 'right');
-    check('and to each of several, without a like for a removed track', (await names()).includes('плейлист…,К исполнителю Снегири,К исполнителю Мороз, Воевода,К альбому «Первый снег»,Скачать'), await names());
+    check('and to each of several, without a like for a removed track', (await names()).includes('плейлист…,К исполнителю Снегири,К исполнителю Мороз, Воевода,К альбому «Первый снег»,Играть на колонке,Скачать'), await names());
     await key('Escape', 27);
     await run(`document.querySelector('#page').scrollTop = 300`);
     const search = await top();
@@ -646,6 +646,187 @@ const CHECKS = {
     await lands('the way back passes a playlist that is no more', 'Моя музыка,');
   },
 
+  /** «Играть на колонке»: the speaker is one more output of the same player. */
+  async speakers() {
+    const asked = (name) => run(`calls.filter(([call]) => call === '${name}').map(([, args]) => args)`);
+    /** A pause and a leave also carry the number of the play they are about. */
+    const orders = async () => (await asked('speaker_order')).map(({ order }) => ['pause', 'leave'].find((name) => name in order) ?? JSON.stringify(order)).join();
+    const plays = async () => (await asked('speaker_play')).map(({ track, at }) => [track.title, at]);
+    const panel = () => run(`document.querySelector('.speakers')?.innerText ?? ''`);
+    const offers = () => run(`[...document.querySelectorAll('.speakers :is(label, button)')].map((node) => node.innerText.trim()).join()`);
+    /** The tone of the checks is in the spectrum only while the computer itself plays. */
+    const sounds = () => run(`P.spectrum(24).some((value) => value > 0)`);
+    const level = () => run(`document.querySelector('#bar .volume input').value`);
+    const place = () => run(`P.player.position`);
+    const on = (title, name = 'Гостиная') => until(`P.player.speaker?.name === '${name}' && P.player.playing && !P.player.waiting && P.player.track.title === '${title}'`);
+    const near = (value, wanted, room = 1500) => value >= wanted && value < wanted + room;
+
+    await until(`!!S.state.accounts.yandex`);
+    await library();
+    await run(`P.setVolume(0.8)`);
+    await click('.row', 'Новый день');
+    await playing('Новый день');
+    await run(`P.seek(9000)`);
+    await until(`P.spectrum(24).some((value) => value > 0)`);
+    await click('#bar .speaker');
+    check('the panel looks for the speakers', (await panel()).includes('Компьютер и колонка должны быть в одной сети') && await run(`!!document.querySelector('.speakers .spin')`), await panel());
+    await until(`document.querySelectorAll('.speakers label').length === 2`);
+    check('and offers to go on there or to begin anew', (await offers()) === 'Лайт,Гостиная,Продолжить на колонке,Играть на колонке с начала', await offers());
+    const box = await run(`(({ top, bottom, right }) => [top >= 8, bottom <= document.querySelector('#bar .speaker').getBoundingClientRect().top, right <= innerWidth])(document.querySelector('.speakers').getBoundingClientRect())`);
+    check('over its button', box.every(Boolean), box);
+    await click('.speakers label', 'Гостиная');
+    await click('.speakers button', 'Продолжить на колонке');
+    await on('Новый день');
+    const [first] = await plays();
+    check('the track goes on there from its place', first[0] === 'Новый день' && near(first[1], 9000, 4000) && JSON.stringify(await asked('play_on')) === '[{"id":"S2"}]', `${first} ${JSON.stringify(await asked('play_on'))}`);
+    check('and the computer is silent', !(await sounds()) && !(await panel()));
+    check('it is seen where the music plays', await run(`document.querySelector('#bar .now').innerText.includes('Играет на «Гостиная»') && document.querySelector('#bar .speaker').classList.contains('on') && document.querySelector('#bar .speaker').title === 'Играет на «Гостиная»'`), await run(`document.querySelector('#bar .now').innerText`));
+    check('the slider shows how loud the speaker is', (await level()) === '40', await level());
+    check('the tray knows that it plays', await run(`calls.findLast(([name]) => name === 'report')[1].playing`));
+
+    await click('#bar .round');
+    const paused = await place();
+    await wait(300);
+    check('a pause stops the speaker and the place', (await orders()) === 'pause' && !(await run(`P.player.playing`)) && (await place()) === paused, `${await orders()} ${paused} ${await place()}`);
+    await run(`P.seek(60000)`);
+    await click('#bar .round');
+    await on('Новый день');
+    check('it goes on from where the user has moved it meanwhile', (await plays()).at(-1)[1] === 60_000 && (await orders()) === 'pause', `${await plays()} ${await orders()}`);
+    await run(`P.seek(100000)`);
+    await wait(300);
+    check('a seek moves the speaker', (await orders()).endsWith('{"seek":100000}') && near(await place(), 100_000), `${await orders()} ${await place()}`);
+
+    await run(`P.setVolume(0.7)`);
+    await click('#bar .volume button');
+    check('the volume is that of the speaker', (await orders()).endsWith('{"turn":0.7},{"turn":0}'), await orders());
+    await run(`tell('speaker', { volume: 0.2 })`);
+    check('and follows it when somebody says so aloud', (await level()) === '20' && !(await run(`P.player.muted`)), await level());
+
+    const before = (await plays()).length;
+    await run(`P.seek(P.player.duration - 700)`);
+    await on('Там, где свет');
+    check('after the end the next track follows by itself, opened before', (await plays()).length === before + 1 && (await plays()).at(-1)[1] === 0 && !(await orders()).includes('leave')
+      && await run(`calls.findIndex(([name, args]) => name === 'prepare' && args.track.title === 'Там, где свет') < calls.findLastIndex(([name]) => name === 'speaker_order')`) === false, `${await plays()} ${await orders()}`);
+    await click('#bar [aria-label="Следующий трек"]');
+    await on('Путь домой');
+    check('and the button changes the track there', (await orders()).endsWith('leave') && (await plays()).at(-1)[0] === 'Путь домой');
+    await run(`P.turnRepeat(), P.turnRepeat(), P.seek(P.player.duration - 400)`);
+    await until(`calls.filter(([name, args]) => name === 'speaker_play' && args.track.title === 'Путь домой').length === 2`);
+    await on('Путь домой');
+    check('a repeated track plays there again', (await plays()).at(-1)[1] === 0);
+    await run(`P.turnRepeat()`);
+
+    await run(`P.seek(50000)`);
+    await wait(250);
+    await run(`speaker.go('paused')`);
+    check('a pause by voice is a pause here', !(await run(`P.player.playing`)) && near(await place(), 50_000));
+    await run(`tell('toggle')`);
+    await on('Путь домой');
+    await run(`window.deafKey = P.player.queue[P.player.at + 1].key, P.next(true)`);
+    await on('Ау');
+    check('a track the speaker does not begin is passed over', (await plays()).slice(-2).map(([title]) => title).join() === 'Далеко,Ау', `${await plays()}`);
+    await run(`P.seek(30000), speaker.go('lost', 30000)`);
+    await until(`calls.some(([name, args]) => name === 'prepare' && args.fresh)`);
+    await on('Ау');
+    check('one that breaks off goes on from its place with a new link', near((await plays()).at(-1)[1], 30_000), `${(await plays()).at(-1)}`);
+
+    const quiet = await orders();
+    await click('#bar .now');
+    check('the big player says where the music is', await run(`document.querySelector('#full .from').innerText.includes('Играет на «Гостиная»')`), await run(`document.querySelector('#full .from').innerText`));
+    await click('[aria-label="Свернуть плеер"]');
+    await click('#bar [aria-label="Маленький плеер поверх окон"]');
+    await click('[aria-label="Вернуть большое окно"]');
+    check('the screen of the speaker has the words while the big player has them, and the small one has none', !quiet.includes('words') && (await orders()) === `${quiet},{"words":true},{"words":false}`, (await orders()).slice(quiet.length));
+    await click('#bar .now');
+    await click('#full .bottom .speaker');
+    await until(`document.querySelectorAll('.speakers label').length === 2`);
+    check('for the speaker that plays there is the way back', (await offers()) === 'Лайт,Гостиная,Играть на колонке с начала,Вернуть на компьютер' && (await panel()).includes('Сейчас играет на «Гостиная»') && await run(`document.querySelector('.speakers :checked').closest('label').innerText.trim() === 'Гостиная'`), await panel());
+    await key('ArrowUp', 38);
+    check('the keyboard picks another one', (await panel()).includes('Продолжить на колонке') && await run(`document.activeElement === document.querySelector('.speakers :checked') && document.activeElement.closest('label').innerText.trim() === 'Лайт'`), await panel());
+    await key('Escape', 27);
+    check('and Esc closes only the panel', !(await panel()) && await run(`!document.querySelector('#full').hidden`));
+    // The sound of the computer is only twenty seconds long.
+    await run(`P.seek(6000), window.silent = 'speakers'`);
+    await click('#full .bottom .speaker');
+    await until(`document.querySelector('.speakers .trouble')`);
+    await run(`window.silent = null`);
+    const there = await place();
+    await click('.speakers button', 'Вернуть на компьютер');
+    await until(`!P.player.speaker && P.player.playing && P.spectrum(24).some((value) => value > 0)`);
+    check('the track comes back from its place, even when the list of speakers does not load', near(await place(), there, 4000) && JSON.stringify((await asked('play_on')).at(-1)) === '{"id":null}', `${there} ${await place()}`);
+    check('as loud as the computer was, and nothing says «колонка» any more', (await level()) === '80' && await run(`!document.querySelector('.there') && !document.querySelector('.speaker.on')`), await level());
+    await click('[aria-label="Свернуть плеер"]');
+
+    await open();
+    await library();
+    await click('.row', 'Город за окном');
+    await playing('Город за окном');
+    await run(`window.silent = 'play_on'`);
+    await click('#bar .speaker');
+    await until(`document.querySelectorAll('.speakers label').length === 2`);
+    check('the speaker used last is picked', await run(`document.querySelector('.speakers :checked').closest('label').innerText.trim() === 'Гостиная'`));
+    await click('.speakers button', 'Играть на колонке с начала');
+    await until(`document.querySelector('.speakers .trouble')?.innerText.includes('не отвечает')`);
+    check('one that does not answer leaves everything as it was', (await sounds()) && !(await run(`P.player.speaker`)) && (await panel()).includes('Продолжить на колонке'), await panel());
+    await run(`window.silent = 'asleep'`);
+    await click('.speakers button', 'Продолжить на колонке');
+    await wait(300);
+    const calls = await run(`!!document.querySelector('.speakers .spin') && document.querySelectorAll('.speakers :disabled').length === 2`);
+    await key('Escape', 27);
+    await wait(100);
+    check('who closes the panel does not wait for the speaker any more', calls && (await asked('hang_up')).length === 1 && !(await run(`P.player.speaker`)) && (await sounds()) && await run(`!document.querySelector('#toasts > div')`));
+    await run(`window.silent = 'speakers'`);
+    await click('#bar .speaker');
+    await until(`document.querySelector('.speakers .trouble')`);
+    check('without the internet the panel says so', (await panel()).includes('Не удалось получить список колонок. Нет связи'), await panel());
+    await run(`window.silent = null, window.speakers = []`);
+    await click('.speakers button', 'Повторить');
+    await until(`document.querySelector('.speakers .trouble')?.innerText.includes('нет колонок')`).then(() => check('and asks again', true), () => check('and asks again', false));
+    await key('Escape', 27);
+    // The big player is open when the speaker takes over the track the last start has left.
+    await open();
+    await until(`!!S.state.accounts.yandex`);
+    await click('#bar .now');
+    await click('#full .bottom .speaker');
+    await until(`document.querySelectorAll('.speakers label').length === 2`);
+    await click('.speakers button', 'Продолжить на колонке');
+    await on('Город за окном');
+    check('a speaker that comes later hears of the words, too', (await orders()) === '{"words":true}' && await run(`calls.findIndex(([name]) => name === 'speaker_order') < calls.findIndex(([name]) => name === 'speaker_play')`), await orders());
+
+    // Nothing has played yet.
+    await run(`localStorage.removeItem('player')`);
+    await open();
+    await until(`!!S.state.accounts.yandex`);
+    await library();
+    await click('.row', 'Путь домой', 'right');
+    await click('.menu button', 'Играть на колонке');
+    await until(`document.querySelectorAll('.speakers label').length === 2`);
+    check('the menu of a track asks only for the speaker', (await offers()) === 'Лайт,Гостиная,Играть на колонке', await offers());
+    await click('.speakers label', 'Лайт');
+    await click('.speakers button', 'Играть на колонке');
+    await on('Путь домой', 'Лайт');
+    check('it plays there with its list', JSON.stringify(await plays()) === '[["Путь домой",0]]' && await run(`P.player.queue.length === 200 && P.player.at === 4`), JSON.stringify(await plays()));
+    await click('.row', 'Вечное лето');
+    await on('Вечное лето', 'Лайт').then(() => check('and a click on another track stays there', true), () => check('and a click on another track stays there', false));
+    await run(`S.state.accounts.yandex = null, S.emit('accounts')`);
+    check('without the account the way back stays', await run(`!document.querySelector('#bar .speaker').hidden`));
+    await run(`P.seek(5000)`);
+    await wait(250);
+    await run(`tell('speaker', 'gone')`);
+    check('a speaker that is gone says so', await run(`document.querySelector('#toasts').innerText.includes('Колонка «Лайт» не отвечает. Трек ждёт на компьютере')`), await run(`document.querySelector('#toasts').innerText`));
+    await until(`!P.player.waiting`);
+    check('and the track waits here in its place', !(await run(`P.player.playing || P.player.speaker`)) && near(await place(), 5_000) && await run(`document.querySelector('#bar .speaker').hidden`), await place());
+    await click('#bar .round');
+    await until(`P.spectrum(24).some((value) => value > 0)`).then(() => check('until it is wanted', true), () => check('until it is wanted', false));
+
+    await open('?guest');
+    await click('#query');
+    await type('ночь');
+    await until(`document.querySelectorAll('.group .row').length > 0`);
+    await click('.group .row', '', 'right');
+    check('without a sign-in to Yandex there is nothing of this', !(await names()).includes('колонке') && await run(`[...document.querySelectorAll('.speaker')].every((button) => button.hidden)`), await names());
+  },
+
   async settings() {
     await click('#more button', 'Настройки');
     const before = await run(`calls.length`);
@@ -833,6 +1014,20 @@ async function pictures() {
     await wait(900);
     await shot('player');
     await click('[aria-label="Свернуть плеер"]');
+    const speakers = async (place) => {
+      await click(`${place} .speaker`);
+      await until(`document.querySelectorAll('.speakers label').length === 2`);
+      await wait(200);
+    };
+    await speakers('#bar');
+    await shot('speakers');
+    await click('.speakers button', 'Продолжить');
+    await until(`P.player.speaker && P.player.playing && !P.player.waiting`);
+    await click('#bar .now');
+    await speakers('#full .bottom');
+    await shot('speaker-player');
+    await click('.speakers button', 'Вернуть');
+    await click('[aria-label="Свернуть плеер"]');
     await menu('Главная');
     await click('#more button', 'Настройки');
     await click('#query');
@@ -870,7 +1065,7 @@ async function pictures() {
   }
 }
 
-const limit = setTimeout(() => { console.log('too long'); process.exit(1); }, 200_000);
+const limit = setTimeout(() => { console.log('too long'); process.exit(1); }, 240_000);
 for (const [name, checks] of Object.entries(process.argv.includes('pictures') ? { pictures } : CHECKS)) {
   console.log(name);
   await open();

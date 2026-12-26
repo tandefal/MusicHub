@@ -282,7 +282,7 @@ internal fun DownloadsList(
     playing: Boolean,
     badges: Boolean,
     onRowClick: (track: OfflineTrack, current: Boolean) -> Unit,
-    artistItem: @Composable (row: MusicRow, close: () -> Unit) -> Unit,
+    menu: @Composable (track: OfflineTrack, close: () -> Unit) -> Unit,
     remove: (OfflineTrack) -> Unit,
 ) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding()) {
@@ -295,7 +295,7 @@ internal fun DownloadsList(
             TrackRow(track.title, track.artist, null, track.cover, current, current && playing,
                 onClick = { onRowClick(track, current) }, modifier = Modifier.animateItem(), saved = true,
                 service = serviceOf(track.key).takeIf { badges }, uncensored = track.original) { close ->
-                artistItem(track.row, close)
+                menu(track, close)
                 DropdownMenuItem(
                     text = { Text("Удалить с телефона") },
                     leadingIcon = { Icon(AppIcons.Delete, null) },

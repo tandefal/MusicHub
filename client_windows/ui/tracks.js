@@ -1,5 +1,6 @@
 import { ask, clock, count, h, icon, menu, picture, setIcon, toast, tool } from './dom.js';
 import { isCurrent, play, player, playNext, toggle } from './player.js';
+import { hasSpeakers, speakers } from './speaker.js';
 import * as store from './store.js';
 import { addToPlaylist, isLiked, keepPlaylists, likeable, removeSaved, save, savedOf, serviceOf, SERVICES, state, toggleLike } from './store.js';
 
@@ -92,7 +93,8 @@ const likeName = (track) => {
   return isLiked(track) ? (vk ? 'Убрать из «Моей музыки»' : 'Больше не нравится') : (vk ? 'Добавить в «Мою музыку»' : 'Мне нравится');
 };
 
-export function trackMenu(event, track, playlist) {
+/** `start` plays the track with the list it stands in; the one that plays has a button for the speakers beside it instead. */
+export function trackMenu(event, track, start, playlist) {
   const at = { clientX: event.clientX, clientY: event.clientY, target: event.currentTarget, preventDefault() {} };
   menu(event, [
     { name: 'Играть следующим', icon: 'list-end', run: () => playNext(track) },
@@ -106,6 +108,7 @@ export function trackMenu(event, track, playlist) {
     ...(track.artists ?? []).map((artist) => ({ name: `К исполнителю ${artist.name}`, icon: 'circle-user-round', run: () => openArtist(track, artist) })),
     !track.artists?.length && track.artist && { name: `Найти «${track.artist}»`, icon: 'search', run: () => open('search', { query: track.artist, tab: serviceOf(track) }) },
     albumItem(track),
+    start && hasSpeakers() && { name: 'Играть на колонке', icon: 'speaker', run: () => speakers(at, { start }) },
     ...downloadItems(track),
   ].filter(Boolean));
 }
@@ -132,6 +135,10 @@ export function row(track, at, { tracks, from, short, numbers, playlist, service
   const heart = !short && likeable(track) && tool('heart', 'Мне нравится', () => toggleLike(track), 'button.ghost.heart');
   const load = !short && downloadButton(track);
   const add = short && likeable(track) && tool('plus', 'Добавить', () => toggleLike(track), 'button.add');
+  const start = () => {
+    const all = tracks();
+    play(all, Math.max(0, all.findIndex((other) => other.key === track.key)), from);
+  };
   const about = [numbers && h('span.number', at + 1), art(cover, services && track), h('div.names2', title, h('div.by.cut', artists(track)))];
   const node = h(short ? 'div.row.short' : 'div.row', {
     role: 'row',
@@ -139,18 +146,17 @@ export function row(track, at, { tracks, from, short, numbers, playlist, service
     onclick: (event) => {
       // The button has done its work by now and may have replaced the icon that was clicked, but the path of the event stays.
       if (event.composedPath().some((node) => node.matches?.('button, a'))) return;
-      if (isCurrent(track)) return toggle();
-      const all = tracks();
-      play(all, Math.max(0, all.findIndex((other) => other.key === track.key)), from);
+      if (isCurrent(track)) toggle();
+      else start();
     },
     onkeydown: (event) => {
       if (event.target === node && event.key === 'Enter') node.click();
     },
-    oncontextmenu: (event) => trackMenu(event, track, playlist),
+    oncontextmenu: (event) => trackMenu(event, track, start, playlist),
   }, h('div.track', about), short ? [h('span.dimmer', clock(track.duration)), add] : [
     h('span.dimmer.cut', artists(track)), h('span.dimmer.cut', album(track)), h('span', track.duration ? clock(track.duration) : ''),
     h('div.actions', heart, load,
-      tool('ellipsis', 'Ещё', (event) => trackMenu(event, track, playlist)))]);
+      tool('ellipsis', 'Ещё', (event) => trackMenu(event, track, start, playlist)))]);
   node.key = track.key;
   node.refresh = () => {
     const now = isCurrent(track);
@@ -255,12 +261,11 @@ export function card(track, at, { tracks, from }) {
   cover.append(button);
   const mark = badge(true);
   const start = () => {
-    if (isCurrent(track)) return toggle();
     const all = tracks();
     play(all, Math.max(0, all.findIndex((other) => other.key === track.key)), from);
   };
-  const node = h('div.card', { title: `${track.title} — ${track.artist}`, oncontextmenu: (event) => trackMenu(event, track) },
-    h('button', { type: 'button', onclick: start }, cover, h('div.name.cut', track.title)), h('div.by.cut', artists(track)));
+  const node = h('div.card', { title: `${track.title} — ${track.artist}`, oncontextmenu: (event) => trackMenu(event, track, start) },
+    h('button', { type: 'button', onclick: () => (isCurrent(track) ? toggle() : start()) }, cover, h('div.name.cut', track.title)), h('div.by.cut', artists(track)));
   node.key = track.key;
   node.refresh = () => {
     const now = isCurrent(track) && player.playing;

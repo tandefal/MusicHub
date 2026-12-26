@@ -9,7 +9,9 @@ import android.content.Intent
 import android.content.MutableContextWrapper
 import android.graphics.Bitmap
 import android.graphics.drawable.Icon
+import android.media.AudioAttributes
 import android.media.MediaMetadata
+import android.media.VolumeProvider
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.ConnectivityManager
@@ -61,6 +63,8 @@ import local.vkprototype.modules.ServiceRefusal
 import local.vkprototype.modules.removed
 import local.vkprototype.modules.service
 import local.vkprototype.modules.serviceOf
+import local.vkprototype.speaker.SpeakerLink
+import local.vkprototype.speaker.YandexSpeaker
 import local.vkprototype.ui.MainActivity
 import local.vkprototype.vkweb.MusicListKey
 import local.vkprototype.vkweb.MusicRow
@@ -97,7 +101,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
     private val work = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val auto = AutoLibrary(this, work)
     private val library by lazy { OfflineLibrary(this) }
-    val player by lazy { NativePlayer(this, ::move, ::playerFailed, ::streamLost) { equalizer } }
+    val player: NativePlayer by lazy { NativePlayer(this, ::move, ::playerFailed, ::streamLost, { (online?.row ?: player.track?.row)?.let { lyrics(it) } }) { equalizer } }
     var equalizer by mutableStateOf(EqualizerSettings())
         private set
     private var equalizerLoaded = false
@@ -170,6 +174,76 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         MusicService.VK -> null
         MusicService.YANDEX -> yandex
         MusicService.YOUTUBE -> youtube
+    }
+
+    private var speakerLink by mutableStateOf<SpeakerLink?>(null)
+    /** The speaker that plays instead of the phone. */
+    val speaker: YandexSpeaker? get() = speakerLink?.speaker
+    /** The player of the app shows the words, so the screen of a speaker does too. */
+    var wordsOpen = false
+        set(open) {
+            if (open == field) return
+            field = open
+            // In a pause the TV may show a film; it is told when the music goes on.
+            if (player.isPlaying) speakerLink?.showWords()
+        }
+
+    /** The account of Yandex knows the speakers, so they are there only for those who have signed in to it. */
+    suspend fun speakers(): List<YandexSpeaker> = yandex.speakers()
+
+    /**
+     * Makes [to] the player instead of the phone. The playing track goes on there from its place or, [anew], from its beginning;
+     * with [play] another one starts instead. When the speaker does not answer, this throws and everything stays as it was.
+     */
+    suspend fun playOn(to: YandexSpeaker, anew: Boolean, play: (() -> Unit)? = null) {
+        val old = speakerLink
+        val link = old?.takeIf { it.speaker.id == to.id }
+            ?: SpeakerLink(applicationContext, to, { yandex.speakerPass(to) }, { wordsOpen }, ::speakerLost).also { link ->
+                try {
+                    link.connect(patience = 12_000)
+                } catch (error: Exception) {
+                    link.close()
+                    throw error
+                }
+            }
+        // Another track is on its way, so the last one need not go there first.
+        if (play != null) player.stop()
+        if (anew) player.moveTo(link, start = true, startAt = 0) else player.moveTo(link, start = true)
+        if (link !== old) {
+            speakerLink = link
+            old?.close()
+            followVolume(link)
+        }
+        play?.invoke()
+    }
+
+    /** Makes the phone the player again; the track goes on here if it [start]s. */
+    fun playHere(start: Boolean = player.state?.playing == true) {
+        val link = speakerLink ?: return
+        speakerLink = null
+        player.moveTo(null, start)
+        link.close()
+        browserSession.setPlaybackToLocal(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+    }
+
+    private fun speakerLost() {
+        offlineNotice = "Колонка «${speaker?.name}» не отвечает. Трек ждёт на телефоне"
+        playHere(start = false)
+    }
+
+    /** The volume keys of the phone turn the speaker while it is the player. */
+    private fun followVolume(link: SpeakerLink) {
+        val keys = object : VolumeProvider(VOLUME_CONTROL_ABSOLUTE, 20, (link.volume * 20).roundToInt()) {
+            override fun onSetVolumeTo(volume: Int) {
+                currentVolume = volume.coerceIn(0, maxVolume)
+                link.turn(currentVolume.toFloat() / maxVolume)
+            }
+
+            override fun onAdjustVolume(direction: Int) = onSetVolumeTo(currentVolume + direction)
+        }
+        link.onVolume = { keys.currentVolume = (it * keys.maxVolume).roundToInt() }
+        browserSession.setPlaybackToRemote(keys)
     }
 
     private data class Card(val title: String, val artist: String, val duration: Long?,
@@ -747,7 +821,8 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
     private fun prefetch() {
         val track = online ?: return
         val index = onlineQueue.indexOfFirst { it.key == track.row.key }
-        if (track.source == MusicSource.MIX && index >= 0) prepareNextStream(onlineQueue.getOrNull(index + 1))
+        // A speaker takes longer to start, so for it the next track of any list is fetched ahead.
+        if ((track.source == MusicSource.MIX || speaker != null && !player.shuffled) && index >= 0) prepareNextStream(onlineQueue.getOrNull(index + 1))
         val cursor = queueCursor ?: return
         if (prefetchJob?.isActive == true || queuePageJob?.isActive == true || SystemClock.elapsedRealtime() < prefetchAt) return
         val wanted = if (track.source == MusicSource.MIX) index >= 0 && onlineQueue.size - index - 1 <= 3
@@ -786,6 +861,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
                 val stream = stream(next)
                 nextStream = next.key to stream
                 nextStreamAt = SystemClock.elapsedRealtime()
+                if (speaker != null) player.fetchAhead(next, stream)
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -1024,6 +1100,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
     fun stopProbe() {
         rememberPlace()
         clearPlayback()
+        playHere()
         releaseMediaSession()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -1033,6 +1110,7 @@ internal class PlaybackProbeService : MediaBrowserServiceCompat() {
         work.cancel()
         rememberPlace()
         clearPlayback()
+        playHere()
         releaseMediaSession()
         browserSession.release()
         discardSession()

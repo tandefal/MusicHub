@@ -5,6 +5,7 @@ use crate::audio::Link;
 use crate::lyrics::{self, Lyrics};
 use crate::model::*;
 use crate::originals::{Album, Base, is_removed};
+use crate::speaker::{Speaker, parse_speakers};
 use crate::{net, re};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use hmac::{Hmac, Mac};
@@ -288,6 +289,20 @@ impl Yandex {
         Ok(supplement["lyrics"]["fullLyrics"].as_str().and_then(lyrics::parse))
     }
 
+    /// The speakers of the account and what it takes to talk to them in the home network.
+    pub async fn speakers(&self) -> Result<Vec<Speaker>> {
+        let answer = self.fetch(self.http.get(format!("{}/device_list", quasar())), true).await?;
+        Ok(parse_speakers(&serde_json::from_slice(&answer)?))
+    }
+
+    /// What the speaker wants to see in every message; it is good for a day.
+    pub async fn speaker_pass(&self, speaker: &Speaker) -> Result<String> {
+        let who = [("device_id", &speaker.id), ("platform", &speaker.platform)];
+        let url = Url::parse_with_params(&format!("{}/token", quasar()), who).expect("the address of the pass");
+        let answer: Value = serde_json::from_slice(&self.fetch(self.http.get(url), true).await?)?;
+        answer["token"].as_str().map(str::to_owned).ok_or_else(|| Error::fault("Яндекс не дал пропуск к колонке"))
+    }
+
     async fn get(&self, path: &str) -> Result<Value> {
         self.call(self.http.get(format!("{API}{path}"))).await
     }
@@ -297,7 +312,7 @@ impl Yandex {
         Ok(answer["result"].take())
     }
 
-    /// `auth` is only for the API itself: the token goes to no other host.
+    /// `auth` is only for the API and for the list of speakers: the token goes to no other host.
     async fn fetch(&self, mut request: reqwest::RequestBuilder, auth: bool) -> Result<Vec<u8>> {
         request = request.header("User-Agent", AGENT).header("Accept-Language", "ru");
         let token = self.token.read().unwrap().clone();
@@ -315,6 +330,12 @@ impl Yandex {
             code => Err(Error::refusal(format!("Яндекс Музыка не ответила (HTTP {code})"))),
         }
     }
+}
+
+/// The part of Yandex that knows its speakers. A copy for checks takes them from another place.
+fn quasar() -> String {
+    let other = if cfg!(feature = "checks") { std::env::var("MUSICHUB_SPEAKERS").ok() } else { None };
+    other.unwrap_or_else(|| "https://quasar.yandex.net/glagol".into())
 }
 
 /// The id to ask Yandex about, which it no longer knows of a track it has removed.

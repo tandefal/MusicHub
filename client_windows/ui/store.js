@@ -28,6 +28,8 @@ export const state = {
   /** The name of the account, null for a guest and undefined until the service has answered. */
   accounts: {},
   service: read('service', 'vk'),
+  /** The id of the speaker used last. */
+  speaker: read('speaker', null),
   /** Saved tracks by key and how much of the coming ones is here. */
   saved: new Map(),
   coming: new Map(),

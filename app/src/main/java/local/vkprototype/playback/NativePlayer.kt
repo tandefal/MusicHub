@@ -4,20 +4,24 @@ import android.content.Context
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.audiofx.Equalizer
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpUtil
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -40,11 +44,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import local.vkprototype.data.EqualizerSettings
 import local.vkprototype.data.OfflineTrack
+import local.vkprototype.modules.Lyrics
+import local.vkprototype.speaker.SpeakerLink
+import local.vkprototype.speaker.SpeakerPlayer
+import local.vkprototype.speaker.SpeakerSound
 import local.vkprototype.vkweb.OnlinePlayer
 import local.vkprototype.vkweb.VkPlayerCommand
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.util.Locale
+import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -55,10 +65,17 @@ internal class NativePlayer(
     private val onFailure: (OfflineTrack?) -> Unit,
     /** A stream cut off by the network keeps its place while this returns true and the service fetches a fresh link. */
     private val onStreamLost: () -> Boolean,
+    /** The words of the playing track, for the screen of a speaker. */
+    private val words: suspend () -> Lyrics?,
     private val equalizerSettings: () -> EqualizerSettings,
 ) {
     private val handler = Handler(Looper.getMainLooper())
-    private var engine: ExoPlayer? = null
+    /** ExoPlayer on the phone or, while a [speaker] is the player, one of its own. */
+    private var engine: Player? = null
+    /** The speaker the tracks play on instead of the phone. */
+    private var speaker: SpeakerLink? = null
+    /** Starts the playing track anew from a place in it. */
+    private var again: ((start: Boolean, startAt: Long) -> Unit)? = null
     private var title = ""
     private var artist = ""
     private var equalizer: Equalizer? = null
@@ -107,7 +124,6 @@ internal class NativePlayer(
     /** With [source], its original, a download saved with the censorship plays that instead of its file. */
     fun play(item: OfflineTrack, coverUrl: String? = null, start: Boolean = true, startAt: Long = 0, source: VkStream? = null) {
         prepare(item.title, item.artist, item, source, coverUrl, start, whole = true, key = item.key, startAt = startAt)
-        if (engine != null && source != null) streaming = item.key to source
     }
 
     /** Shows [item] while it is not known yet whether its file or its original plays. */
@@ -127,8 +143,23 @@ internal class NativePlayer(
 
     /** [whole] fetches the full track at once for auto-download, which then copies it from the stream cache. */
     fun stream(row: MusicRow, source: VkStream, start: Boolean, whole: Boolean, startAt: Long = 0, progress: YouTubeConnectionProgress? = null) {
-        prepare(row.title, row.artist, null, source, row.cover, start, whole, row.key, startAt, progress)
-        if (engine != null) streaming = row.key to source
+        prepare(row.title, row.artist, null, source, row.cover, start, whole, row.key, startAt, progress, row.durationMs)
+    }
+
+    /**
+     * Makes [to] the player of this and the next tracks, or the phone again when it is null. The playing track goes on there
+     * from [startAt], by default from its place.
+     */
+    fun moveTo(to: SpeakerLink?, start: Boolean, startAt: Long = position().toLong()) {
+        speaker = to
+        // The phone is free for the sound of other apps.
+        if (to != null) releaseFocus()
+        if (engine != null) again?.invoke(start, startAt)
+    }
+
+    /** Puts the audio of the next track into the stream cache, from where it starts at once. */
+    suspend fun fetchAhead(row: MusicRow, source: VkStream) = withContext(Dispatchers.IO) {
+        if (source.manifest == null) CacheWriter(audioSource(context, source).createDataSource(), streamSpec(row.key, source), null, null).cache()
     }
 
     /** The link the player streams [row] with, so a download of the same row reads what the stream has cached. */
@@ -140,10 +171,11 @@ internal class NativePlayer(
 
     /** Continues a broken stream from the same place with a fresh link; a paused track stays paused. */
     fun restream(source: VkStream, progress: YouTubeConnectionProgress? = null) {
-        val player = engine ?: return
         val key = streaming?.first ?: return
         streaming = key to source
         original = source.original
+        (engine as? SpeakerPlayer)?.restream { sound(key, null, source, progress) }
+        val player = engine as? ExoPlayer ?: return
         // With a source of its own: the link may be made for another app of YouTube, which the requests then have to name.
         player.setMediaSource(streamSources(context, source, progress).createMediaSource(streamItem(key, source)), player.currentPosition)
         player.prepare()
@@ -155,6 +187,7 @@ internal class NativePlayer(
     private fun prepare(
         title: String, artist: String, file: OfflineTrack?, stream: VkStream?,
         coverUrl: String?, start: Boolean, whole: Boolean = false, key: String = "", startAt: Long = 0, progress: YouTubeConnectionProgress? = null,
+        length: Long? = null,
     ) {
         releaseEngine()
         error = null
@@ -163,32 +196,14 @@ internal class NativePlayer(
         this.coverUrl = coverUrl
         track = file
         original = stream?.original ?: (file?.original == true)
+        again = { goOn, place -> prepare(title, artist, file, streaming?.second ?: stream, coverUrl, goOn, whole, key, place, progress,
+            state?.durationMs ?: length) }
         try {
-            val builder = ExoPlayer.Builder(context)
-            // Every track feeds the bass meter, so the lights of the main screen follow whatever plays.
-            val meter = StreamBass()
-            bass = meter
-            builder.setRenderersFactory(meter.renderers(context))
-            val item = if (stream == null) MediaItem.fromUri(requireNotNull(file).uri) else {
-                builder.setMediaSourceFactory(streamSources(context, stream, progress))
-                // Playback still starts after a few seconds of audio while the rest keeps coming.
-                if (whole) builder.setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(
-                    WHOLE_TRACK_MS, WHOLE_TRACK_MS, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
-                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
-                ).build())
-                streamItem(key, stream)
-            }
-            val player = builder.build()
-            // Only the sound plays, also of a file with a picture. Saving joins the parts of the lowest bitrate, so the player
-            // takes the same and they come from the cache.
-            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).setForceLowestBitrate(stream?.manifest != null).build()
+            val item = if (stream == null) MediaItem.fromUri(requireNotNull(file).uri) else streamItem(key, stream)
+            val player = speaker?.let { SpeakerPlayer(it, words) { sound(key, file, stream, progress) } } ?: phonePlayer(stream, whole, progress)
             engine = player
-            player.setAudioAttributes(attributes, false)
-            player.volume = if (ducked) DUCK_VOLUME else 1f
-            player.setWakeMode(if (stream == null) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
+            if (stream != null) streaming = key to stream
             refreshEqualizer()
-            player.setHandleAudioBecomingNoisy(true)
             player.repeatMode = repeatMode()
             player.addListener(object : Player.Listener {
                 override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -201,7 +216,8 @@ internal class NativePlayer(
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (engine !== player) return
                     if (playbackState == Player.STATE_READY) {
-                        if (stream != null && stream.duration > 0 && kotlin.math.abs(player.duration - stream.duration) > 2_000) {
+                        // A speaker measures some files less exactly.
+                        if (player is ExoPlayer && stream != null && stream.duration > 0 && kotlin.math.abs(player.duration - stream.duration) > 2_000) {
                             fail()
                             return
                         }
@@ -229,12 +245,69 @@ internal class NativePlayer(
                     else if (stream == null || !network || !onStreamLost()) fail()
                 }
             })
-            player.setMediaItem(item, startAt)
+            // The metadata is for a speaker, which shows it; a length that is known keeps the seek bar in place while it starts.
+            val known = stream?.duration?.takeIf { it > 0 } ?: length
+            player.setMediaItem(item.buildUpon().setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist)
+                .setArtworkUri(coverUrl?.let(Uri::parse)).setDurationMs(known).build()).build(), startAt)
+            ready = player is SpeakerPlayer && known != null
             player.playWhenReady = start && takeFocus()
             player.prepare()
             refresh()
         } catch (_: RuntimeException) {
             fail()
+        }
+    }
+
+    private fun phonePlayer(stream: VkStream?, whole: Boolean, progress: YouTubeConnectionProgress?): ExoPlayer {
+        val builder = ExoPlayer.Builder(context)
+        // Every track feeds the bass meter, so the lights of the main screen follow whatever plays.
+        val meter = StreamBass()
+        bass = meter
+        builder.setRenderersFactory(meter.renderers(context))
+        if (stream != null) {
+            builder.setMediaSourceFactory(streamSources(context, stream, progress))
+            // Playback still starts after a few seconds of audio while the rest keeps coming.
+            if (whole) builder.setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(
+                WHOLE_TRACK_MS, WHOLE_TRACK_MS, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+            ).build())
+        }
+        val player = builder.build()
+        // Only the sound plays, also of a file with a picture. Saving joins the parts of the lowest bitrate, so the player
+        // takes the same and they come from the cache.
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).setForceLowestBitrate(stream?.manifest != null).build()
+        player.setAudioAttributes(attributes, false)
+        player.volume = if (ducked) DUCK_VOLUME else 1f
+        player.setWakeMode(if (stream == null) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
+        player.setHandleAudioBecomingNoisy(true)
+        return player
+    }
+
+    /** The audio of a track for a speaker, open at its beginning, so a dead link fails here as it does on the phone. */
+    private suspend fun sound(key: String, file: OfflineTrack?, stream: VkStream?, progress: YouTubeConnectionProgress?): SpeakerSound {
+        var opened: InputStream? = null
+        try {
+            return withContext(Dispatchers.IO) {
+                val source: DataSource.Factory
+                val spec: DataSpec
+                if (stream == null || stream.manifest != null) {
+                    // shortcut: a stream in parts is joined before the track starts, which takes seconds; VK gives one only when it
+                    // has nothing else. Serve the parts as they come if that turns out to be often.
+                    val joined = stream?.let { File(context.cacheDir, "speaker-audio").also { copyStream(context, key, stream, it, 300_000_000) } }
+                    source = DefaultDataSource.Factory(context)
+                    spec = DataSpec(joined?.let(Uri::fromFile) ?: requireNotNull(file).uri)
+                } else {
+                    source = audioSource(context, stream, progress = progress)
+                    spec = streamSpec(key, stream)
+                }
+                val first = SourceStream(source, spec).also { opened = it }
+                if (first.length <= 0) throw IOException("The audio has no length")
+                SpeakerSound(first.length, first) { from -> SourceStream(source, spec.subrange(from)) }
+            }
+        } catch (error: Throwable) {
+            opened?.close()
+            throw error
         }
     }
 
@@ -274,13 +347,14 @@ internal class NativePlayer(
 
     fun stop() {
         releaseEngine()
+        again = null
         track = null
         state = null
         error = null
     }
 
     fun refreshEqualizer() {
-        val player = engine ?: return
+        val player = engine as? ExoPlayer ?: return
         if (player.audioSessionId == C.AUDIO_SESSION_ID_UNSET) return
         val settings = equalizerSettings()
         if (!settings.enabled && equalizer == null) return
@@ -321,7 +395,8 @@ internal class NativePlayer(
 
     /** Asks again after another app's turn began: Android then refuses during a call, and gives the sound back otherwise. */
     private fun takeFocus(): Boolean {
-        if (focused && !interrupted) return true
+        // The sound of a speaker is not that of the phone.
+        if (speaker != null || focused && !interrupted) return true
         if (audio.requestAudioFocus(focusRequest) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
         focused = true
         interrupted = false
@@ -356,7 +431,7 @@ internal class NativePlayer(
         handler.removeCallbacks(unduck)
         // The sound comes back with the focus; the timer covers a navigator or a car that never gives the focus back.
         if (on) handler.postDelayed(unduck, DUCK_LIMIT_MS)
-        engine?.volume = if (on) DUCK_VOLUME else 1f
+        (engine as? ExoPlayer)?.volume = if (on) DUCK_VOLUME else 1f
     }
 
     /** The end of playback, not of a track: only then the app gives the sound up. */
@@ -379,7 +454,7 @@ internal class NativePlayer(
     private fun refresh() {
         if (engine == null) return
         val player = engine?.takeIf { ready }
-        val duration = player?.duration?.toInt()?.coerceAtLeast(0) ?: 0
+        val duration = player?.duration?.takeIf { it > 0 }?.toInt() ?: 0
         val position = player?.currentPosition?.toInt()?.coerceIn(0, duration) ?: 0
         val fraction = if (duration > 0) position.toFloat() / duration else null
         state = OnlinePlayer(title, artist, fraction, player?.bufferedPercentage?.div(100f),
@@ -401,6 +476,36 @@ private const val DUCK_LIMIT_MS = 8_000L
 
 /** The cache key follows the recording, not its link: the services sign every link anew. */
 internal fun streamKey(key: String, stream: VkStream) = "${stream.cacheKey ?: key}:${stream.duration}"
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private fun streamSpec(key: String, stream: VkStream): DataSpec =
+    DataSpec.Builder().setUri(stream.uri.toString()).setKey(streamKey(key, stream)).build()
+
+/** What [spec] names in [source], open at once, with the [length] of what is left from its place on. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private class SourceStream(source: DataSource.Factory, spec: DataSpec) : InputStream() {
+    private val source = source.createDataSource()
+    val length: Long = try {
+        this.source.open(spec)
+    } catch (error: IOException) {
+        this.source.close()
+        throw error
+    }
+
+    override fun read(): Int = ByteArray(1).let { if (read(it, 0, 1) < 0) -1 else it[0].toInt() and 255 }
+    override fun read(buffer: ByteArray, offset: Int, size: Int): Int = source.read(buffer, offset, size)
+
+    /** An answer of a server that has not been read to its end is read on when it closes, and Android kills an app for that on the main thread. */
+    override fun close() {
+        if (Looper.getMainLooper().isCurrentThread) thread { closeSource() } else closeSource()
+    }
+
+    private fun closeSource() = try {
+        source.close()
+    } catch (_: IOException) {
+        // Nobody needs it any more.
+    }
+}
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private fun streamItem(key: String, stream: VkStream): MediaItem =
@@ -523,7 +628,7 @@ internal suspend fun copyStream(context: Context, key: String, stream: VkStream,
         }
         val source = audioSource(context, stream, http).createDataSource()
         try {
-            val length = source.open(DataSpec.Builder().setUri(stream.uri.toString()).setKey(streamKey(key, stream)).build())
+            val length = source.open(streamSpec(key, stream))
             if (length > limit) throw IOException("Audio file is too large")
             var copied = 0L
             target.outputStream().use { output ->

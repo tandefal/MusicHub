@@ -14,7 +14,7 @@ use std::time::Duration;
 use tauri::http::{Request, Response, StatusCode, header};
 
 /// Servers slow longer requests down, and the player starts after the first part.
-const PART: u64 = 256 * 1024;
+pub const PART: u64 = 256 * 1024;
 /// No track is longer: a set of several hours at 320 kbit/s.
 const LIMIT: u64 = 500 * 1024 * 1024;
 /// How much of the played tracks stays in memory.
@@ -64,6 +64,12 @@ impl Sound {
 
     pub fn file(path: PathBuf, original: bool) -> Self {
         Self::new(Body::File(path), original)
+    }
+
+    /// All of it is here already, for the checks.
+    #[cfg(test)]
+    pub fn whole(body: Vec<u8>) -> Self {
+        Self::new(Body::Memory(body), false)
     }
 
     /// Ready to play: the first part has come, so a dead link shows up here and not in the player.
@@ -118,6 +124,18 @@ impl Sound {
         });
         self.parts.lock().unwrap().insert(index, part.clone());
         Ok(part)
+    }
+
+    /// Loads the ten megabytes a speaker asks for first. The track then starts there from memory, and a source that stalls does not send
+    /// the speaker back to its own music.
+    pub async fn read_ahead(&self) {
+        // The disk is as good as memory.
+        let count = if self.is_file() { 0 } else { self.count().min(40) };
+        for index in 0..count {
+            if self.part(index).await.is_err() {
+                return;
+            }
+        }
     }
 
     /// A connection that has fallen silent is given up for a new one; a slow one gets more time at each try.
@@ -261,7 +279,7 @@ pub fn empty(status: StatusCode) -> Response<Vec<u8>> {
 }
 
 /// "bytes=5-" or "bytes=5-9".
-fn asked_range(value: &str) -> Option<(u64, Option<u64>)> {
+pub fn asked_range(value: &str) -> Option<(u64, Option<u64>)> {
     let (from, to) = value.strip_prefix("bytes=")?.split_once('-')?;
     let from = from.parse().ok()?;
     let to = if to.is_empty() { None } else { Some(to.parse().ok().filter(|to| *to >= from)?) };

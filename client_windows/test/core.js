@@ -39,6 +39,22 @@
   window.newer = null;
   window.tell = (name, payload) => listeners[name]?.({ payload });
 
+  /** The speakers of the account, and the one that plays with the news `src/talk.rs` gives of it. A track it does not begin has the key `deafKey`. */
+  window.speakers = [{ id: 'S1', name: 'Лайт' }, { id: 'S2', name: 'Гостиная' }];
+  const speaker = window.speaker = {
+    turn: 0, phase: 'paused', place: 0, since: 0, length: 0,
+    at: () => speaker.place + (speaker.phase === 'playing' ? performance.now() - speaker.since : 0),
+    go(phase, place = speaker.at()) {
+      Object.assign(speaker, { phase, place, since: performance.now() });
+      window.tell('speaker', { track: { turn: speaker.turn, phase, position: Math.round(place), duration: speaker.length } });
+    },
+  };
+  setInterval(() => {
+    if (speaker.phase !== 'playing') return;
+    if (speaker.at() < speaker.length) speaker.go('playing');
+    else speaker.go('ended', speaker.length - 600);
+  }, 200);
+
   const core = {
     start: () => ({
       version: '0.0.0',
@@ -96,6 +112,32 @@
       await wait(80);
       return track.key === window.brokenKey ? refuse('fault', 'Трек недоступен') : { url: '/sound.wav', original: track.original, file: false };
     },
+    async speakers() {
+      await wait(300);
+      return window.silent === 'speakers' ? refuse('network', 'Нет связи. Проверьте подключение к интернету') : window.speakers;
+    },
+    async play_on({ id }) {
+      if (id) await wait(60);
+      // It sleeps, and the core goes on calling until somebody hangs up.
+      if (id && window.silent === 'asleep') await new Promise((_, reject) => { speaker.hangUp = () => reject({ kind: 'refusal', message: 'Подключение к колонке отменено' }); });
+      if (id && window.silent === 'play_on') refuse('refusal', 'Колонка «Лайт» не отвечает. Проверьте, что она включена, а компьютер в той же сети');
+      speaker.phase = 'paused';
+      return 0.4;
+    },
+    async speaker_play({ turn, track, at }) {
+      Object.assign(speaker, { turn, length: track.duration });
+      speaker.go('loading', at);
+      await wait(100);
+      if (turn !== speaker.turn || speaker.phase !== 'loading') return;
+      if (track.key === window.deafKey) refuse('fault', 'Колонка не смогла включить этот трек');
+      speaker.go('playing');
+    },
+    speaker_order({ order }) {
+      if (order.pause != null) speaker.go('paused');
+      else if (order.leave != null) speaker.phase = 'paused';
+      else if (order.seek != null) speaker.go(speaker.phase, order.seek);
+    },
+    hang_up: () => speaker.hangUp?.(),
     async save({ track }) {
       for (let part = 1; part <= 5; part++) {
         await wait(120);

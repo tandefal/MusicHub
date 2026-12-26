@@ -11,6 +11,7 @@ import local.vkprototype.modules.Playlist
 import local.vkprototype.modules.ServiceLoginRequired
 import local.vkprototype.modules.removed
 import local.vkprototype.modules.serviceId
+import local.vkprototype.speaker.YandexSpeaker
 import local.vkprototype.vkweb.MusicListKey
 import local.vkprototype.vkweb.MusicRow
 import local.vkprototype.vkweb.MusicSnapshot
@@ -126,6 +127,10 @@ internal class YandexMusic(context: Context, scope: CoroutineScope, originals: (
 
     /** Of a removed track only the base has the words, and it has been asked before. */
     override suspend fun lyrics(row: MusicRow): Lyrics? = if (row.removed) null else api { it.lyrics(row.serviceId) }
+
+    suspend fun speakers(): List<YandexSpeaker> = api { it.speakers() }
+
+    suspend fun speakerPass(speaker: YandexSpeaker): String = api { it.speakerPass(speaker) }
 
     private suspend fun currentUser(): YandexAccount = user ?: api { it.account() }.also { checked ->
         user = checked

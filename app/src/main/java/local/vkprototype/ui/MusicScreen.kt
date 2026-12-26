@@ -96,6 +96,7 @@ import local.vkprototype.data.service
 import local.vkprototype.data.serviceKey
 import local.vkprototype.data.services
 import local.vkprototype.data.settingsStore
+import local.vkprototype.data.speakerKey
 import local.vkprototype.data.styleKey
 import local.vkprototype.data.themeKey
 import local.vkprototype.data.uncensoredKey
@@ -194,6 +195,8 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     val showLogin = loginInProgress && session?.loginPageVisible == true && !settingsOpen && !favoritesSelected
     var showPlayer by rememberSaveable { mutableStateOf(false) }
     var equalizerOpen by rememberSaveable { mutableStateOf(false) }
+    /** The open sheet of speakers and what it sends there. */
+    var speakerChoice by remember { mutableStateOf<SpeakerChoice?>(null) }
     var clearDownloadsOpen by remember { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
@@ -637,6 +640,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
     // The main screen shows the playing mix track itself, so the mini player steps aside there.
     val mixHero = section == Section.MIX && !settingsOpen && page == null && mixCurrent
     val mixPreparing = owner?.mixStarting == true || mixCurrent && player == null && owner?.preparing == true
+    LaunchedEffect(owner, lyricsOpen) { owner?.wordsOpen = lyricsOpen }
     // Read when the page of the words is first open for a track; «Повторить» after a failure forgets the result.
     var lyrics by remember(currentKey) { mutableStateOf<Result<Lyrics?>?>(null) }
     if (lyricsOpen && showPlayer) LaunchedEffect(owner, currentKey, lyrics == null) {
@@ -732,6 +736,19 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                 },
             )
         }
+    }
+    // The account of Yandex knows the speakers, so without it there are none to offer.
+    val speakersKnown = MusicService.YANDEX in services && owner?.module(MusicService.YANDEX)?.signedIn == true
+    // «Играть на колонке» in the menu of a track, which [play] starts as a tap on it does.
+    val speakerItem: @Composable (() -> Unit, () -> Unit) -> Unit = { close, play ->
+        if (speakersKnown) DropdownMenuItem(
+            text = { Text("Играть на колонке") },
+            leadingIcon = { Icon(AppIcons.Speaker, null) },
+            onClick = {
+                close()
+                speakerChoice = SpeakerChoice(play)
+            },
+        )
     }
     // «Скачать на телефон» or «Удалить с телефона» in the menu of a track.
     val offlineItem: @Composable (MusicRow, () -> Unit) -> Unit = { row, close ->
@@ -1065,7 +1082,10 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                             DownloadsList(
                                                 favorites, downloads, currentKey, player?.playing == true, services.size > 1,
                                                 onRowClick = { track, current -> if (current) fullPlayer(true) else owner?.playOffline(track) },
-                                                artistItem = { row, close -> artistItems(row, null, close) },
+                                                menu = { track, close ->
+                                                    speakerItem(close) { owner?.playOffline(track) }
+                                                    artistItems(track.row, null, close)
+                                                },
                                                 remove = { pendingOfflineRemoval = it },
                                             )
                                         }
@@ -1149,6 +1169,11 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                                 if (list == MusicSource.COLLECTION) target + "/" + listKey.query else target,
                                                             ) {
                                                                 val title = shown?.let { snapshot.head?.title ?: it.title }
+                                                                val start = { row: MusicRow ->
+                                                                    notice = null
+                                                                    // A failure comes as the player's own notice, which names the reason.
+                                                                    owner?.playOnline(list, listKey.query, row, listTitle = title) {}
+                                                                }
                                                                 MusicList(
                                                                     list, snapshot.rows, player,
                                                                     currentKey, owner?.originals?.tracks, false, savedKeys, savedIds, owner?.saving,
@@ -1156,14 +1181,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                                     loadingMore = music.isLoading(listKey),
                                                                     moreFailed = music.failure(listKey) != null,
                                                                     loadMore = { music.loadMore(listKey) },
-                                                                    onRowClick = { row, current ->
-                                                                        if (current) fullPlayer(true)
-                                                                        else {
-                                                                            notice = null
-                                                                            // A failure comes as the player's own notice, which names the reason.
-                                                                            owner?.playOnline(list, listKey.query, row, listTitle = title) {}
-                                                                        }
-                                                                    },
+                                                                    onRowClick = { row, current -> if (current) fullPlayer(true) else start(row) },
                                                                     top = listTop(shown, snapshot.head) { openCard(from, it) },
                                                                 ) { row, close ->
                                                                     val liked = row.key in music.liked
@@ -1178,6 +1196,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                                     )
                                                                     artistItems(row, title.takeIf { list == MusicSource.ARTIST }, close)
                                                                     albumItem(row, shown?.list, close)
+                                                                    speakerItem(close) { start(row) }
                                                                     offlineItem(row, close)
                                                                 }
                                                             }
@@ -1277,6 +1296,12 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                     if (list == MusicSource.PLAYLIST) target + "/" + listQuery else target,
                                                 ) {
                                                     val title = shown?.let { listSnapshot.head?.title ?: it.title }
+                                                    val start = { row: MusicRow ->
+                                                        notice = null
+                                                        owner?.playOnline(list, listSnapshot.query, row, listTitle = title) {
+                                                            if (!it) notice = "Не удалось включить трек"
+                                                        }
+                                                    }
                                                     MusicList(
                                                         list, listSnapshot.rows, player,
                                                         currentKey, owner?.originals?.tracks, actionPending, savedKeys, savedIds, owner?.saving,
@@ -1284,15 +1309,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                         loadingMore = session.isLoadingMore(list, listSnapshot.query),
                                                         moreFailed = session.loadMoreFailed(list, listSnapshot.query),
                                                         loadMore = { session.loadMore(list, listSnapshot.query) },
-                                                        onRowClick = { row, current ->
-                                                            if (current) fullPlayer(true)
-                                                            else {
-                                                                notice = null
-                                                                owner?.playOnline(list, listSnapshot.query, row, listTitle = title) {
-                                                                    if (!it) notice = "Не удалось включить трек"
-                                                                }
-                                                            }
-                                                        },
+                                                        onRowClick = { row, current -> if (current) fullPlayer(true) else start(row) },
                                                         top = listTop(shown, listSnapshot.head) { openCard(MusicService.VK, it) },
                                                     ) { row, close ->
                                                         when {
@@ -1323,6 +1340,7 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                                                         }
                                                         artistItems(row, title.takeIf { list == MusicSource.ARTIST }, close)
                                                         albumItem(row, shown?.list, close)
+                                                        speakerItem(close) { start(row) }
                                                         offlineItem(row, close)
                                                     }
                                                 }
@@ -1382,6 +1400,9 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
                         pulse = bass,
                         service = playingService.takeIf { services.size > 1 },
                         from = playingFrom,
+                        speaker = owner?.speaker?.name,
+                        // While a speaker plays, this is the way back from it, also after a sign-out.
+                        onSpeaker = if (speakersKnown || owner?.speaker != null) ({ speakerChoice = SpeakerChoice() }) else null,
                         onArtist = row?.artists?.singleOrNull()?.let { artist ->
                             { openPage(MusicPage(row.service, MusicListKey(MusicSource.ARTIST, artist.id), artist.name)) }
                         },
@@ -1485,6 +1506,17 @@ internal fun MusicScreen(owner: PlaybackProbeService?, lifecycle: Lifecycle) {
             }
             if (equalizerOpen && owner != null) {
                 EqualizerSheet(owner.equalizer, owner::updateEqualizer) { equalizerOpen = false }
+            }
+            speakerChoice?.let { choice ->
+                if (owner != null) SpeakerSheet(
+                    choice, owner.speaker, preferences[speakerKey], load = { owner.speakers() },
+                    onPlay = { speaker, anew ->
+                        owner.playOn(speaker, anew, choice.play)
+                        savePreference(speakerKey, speaker.id)
+                    },
+                    onPhone = { owner.playHere() },
+                    onDismiss = { speakerChoice = null },
+                )
             }
             if (mixSettingsOpen) {
                 MixSettingsSheet(

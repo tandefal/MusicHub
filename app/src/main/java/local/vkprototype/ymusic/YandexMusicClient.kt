@@ -12,6 +12,8 @@ import local.vkprototype.modules.lrcLyrics
 import local.vkprototype.modules.objects
 import local.vkprototype.modules.plainLyrics
 import local.vkprototype.modules.serviceId
+import local.vkprototype.speaker.YandexSpeaker
+import local.vkprototype.speaker.parseSpeakers
 import local.vkprototype.vkweb.ListHead
 import local.vkprototype.vkweb.MusicAlbum
 import local.vkprototype.vkweb.MusicArtist
@@ -165,6 +167,20 @@ internal class YandexMusicClient(private val token: String, private val original
     fun audioUrl(id: String): URI {
         val info = pickYandexDownload(array("GET", "/tracks/${checked(id)}/download-info"))
         return yandexMp3Url(String(fetch(info, "GET", null, info.host == "api.music.yandex.net", 64_000), Charsets.UTF_8))
+    }
+
+    /** The speakers of the account and what it takes to talk to them in the home network. */
+    fun speakers(): List<YandexSpeaker> = parseSpeakers(quasar("device_list"))
+
+    /** What [speaker] wants to see in every message; it is good for a day. */
+    fun speakerPass(speaker: YandexSpeaker): String =
+        quasar("token?device_id=${URLEncoder.encode(speaker.id, "UTF-8")}&platform=${URLEncoder.encode(speaker.platform, "UTF-8")}")
+            .optString("token").ifEmpty { throw IOException("Yandex gave no pass to the speaker") }
+
+    private fun quasar(path: String): JSONObject = try {
+        JSONObject(String(fetch(URI("https://quasar.yandex.net/glagol/$path"), "GET", null, true, 2_000_000), Charsets.UTF_8))
+    } catch (error: JSONException) {
+        throw IOException("Unreadable response about the speakers", error)
     }
 
     private fun rows(items: JSONArray?, nested: Boolean = false) = parseYandexTracks(items, nested, originals())

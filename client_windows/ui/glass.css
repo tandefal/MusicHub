@@ -115,7 +115,7 @@
   .row.playing .state .icon, .row.playing:hover .state .beat { display: none; }
   .row.playing:hover .state .icon { display: block; }
   .state .beat i { background: #fff; }
-  .row .heart.on, .big .heart.on, #bar .heart.on, .ghost.done, .ghost.on { color: var(--ink); }
+  .row .heart.on, .big .heart.on, #bar .heart.on, .ghost.done, .ghost.on, .there, .speakers label:has(:checked) .icon { color: var(--ink); }
   .badge { border-radius: 99px; padding: 1px 8px 2px; background: var(--drop); color: var(--ink); }
   .card .badge { background: rgb(11 13 20 / .7); color: #fff; }
   .add { border: 0; background: var(--pane); box-shadow: var(--rim); }

@@ -349,6 +349,8 @@ internal fun FullPlayer(
     pulse: () -> Float,
     service: MusicService? = null,
     from: String? = null,
+    speaker: String? = null,
+    onSpeaker: (() -> Unit)? = null,
     onArtist: (() -> Unit)? = null,
     artistMenu: (@Composable (close: () -> Unit) -> Unit)? = null,
     lyrics: (@Composable () -> Unit)? = null,
@@ -383,7 +385,8 @@ internal fun FullPlayer(
                 IconButton(onClick = onClose) { Icon(AppIcons.KeyboardArrowDown, "Свернуть плеер", Modifier.size(32.dp)) }
                 // Under the heading: the service and the list the track plays from, a playlist, the mix, a search or «Загрузки».
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Сейчас играет", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    Text(if (speaker != null) "Играет на «$speaker»" else "Сейчас играет", style = MaterialTheme.typography.labelMedium,
+                        color = if (speaker != null) colors.primary else colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (from != null || service != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (service != null) ServiceBadge(service, Modifier.padding(end = 6.dp))
@@ -391,7 +394,10 @@ internal fun FullPlayer(
                         }
                     }
                 }
-                Spacer(Modifier.size(48.dp))
+                if (onSpeaker == null) Spacer(Modifier.size(48.dp))
+                else IconButton(onClick = onSpeaker) {
+                    Icon(AppIcons.Speaker, "Играть на колонке", tint = if (speaker != null) colors.primary else LocalContentColor.current)
+                }
             }
             if (player == null) {
                 Box(Modifier.weight(1f)) { StateMessage(AppIcons.MusicOff, "Сейчас ничего не играет") }

@@ -3,6 +3,7 @@ import { clock, h, icon, picture, setIcon, tool } from './dom.js';
 import { accent, accents, setLook, STYLES } from './look.js';
 import * as sound from './player.js';
 import { player } from './player.js';
+import { speakerButton, there } from './speaker.js';
 import { change, checkAccounts, invoke, likeable, on, savedOf, save, serviceOf, SERVICES, signedAs, signIn, signOut, state } from './store.js';
 import { art, artists, badge, beat, coverOf, isOriginal, mark, trackMenu } from './tracks.js';
 import * as update from './update.js';
@@ -153,14 +154,16 @@ export function bar(host, { open, mini }) {
   for (const button of [shuffle, repeat]) button.classList.add('extra');
   // Not a button, for there are links in it; the keyboard has the button at the end of the bar.
   const now = h('div.now', { title: 'Открыть плеер', onclick: (event) => event.target.closest('a') || open(), oncontextmenu: (event) => trackMenu(event, player.track) }, cover, names);
-  host.append(now, h('div.middle', h('div.keys', shuffle, back, play, next, repeat), seekLine()), h('div.right', heart, save, volume(), tool('picture-in-picture-2', 'Маленький плеер поверх окон', mini), tool('maximize-2', 'Открыть плеер', open)));
+  host.append(now, h('div.middle', h('div.keys', shuffle, back, play, next, repeat), seekLine()), h('div.right', heart, save, speakerButton(), volume(), tool('picture-in-picture-2', 'Маленький плеер поверх окон', mini), tool('maximize-2', 'Открыть плеер', open)));
+  const name = () => player.track && names.replaceChildren(h('div.title', title()), h('div.by.cut', artists(player.track)), ...there());
   on('track marks', () => {
     const { track } = player;
     host.hidden = !track;
     if (!track) return;
     cover.replaceChildren(art(picture(coverOf(track)), track));
-    names.replaceChildren(h('div.title', title()), h('div.by.cut', artists(track)));
+    name();
   });
+  on('speaker', name);
 }
 
 function spectrum() {
@@ -255,7 +258,7 @@ function queue() {
   const host = h('ol.ahead');
   const draw = () => host.replaceChildren(...player.queue.slice(player.at, player.at + 100).map((track, step) => {
     const place = player.at + step;
-    return h(step ? 'li' : 'li.on', { tabIndex: 0, onclick: (event) => !event.target.closest('button, a') && (step ? sound.jump(place) : sound.toggle()), onkeydown: (event) => event.key === 'Enter' && event.target === event.currentTarget && event.target.click(), oncontextmenu: (event) => trackMenu(event, track) },
+    return h(step ? 'li' : 'li.on', { tabIndex: 0, onclick: (event) => !event.target.closest('button, a') && (step ? sound.jump(place) : sound.toggle()), onkeydown: (event) => event.key === 'Enter' && event.target === event.currentTarget && event.target.click(), oncontextmenu: (event) => trackMenu(event, track, () => sound.jump(place)) },
       picture(coverOf(track)), h('div.texts', h('div.title', h('span.cut', track.title), badge(isOriginal(track))), h('div.by.cut', artists(track))),
       step ? tool('x', 'Убрать из очереди', () => sound.removeAt(player.queue.indexOf(track))) : beat());
   }));
@@ -294,9 +297,13 @@ export function full(host, { close, mini, screen }) {
     h('div.top', drag, h('div.brand', drag, h('img', { src: 'logo.png', alt: '' }), h('span', 'MusicHub')), tool('picture-in-picture-2', 'Вернуть большое окно', mini, 'button.ghost.only-mini'), tool('chevron-down', 'Свернуть плеер', close)),
     h('div.big', drag, cover, h('div.info', drag, name, artist, from, bars.canvas, seekLine(true),
       h('div.keys', h('div.extra', shuffle), h('div', back, play, next), h('div.extra', repeat), h('div.only-mini', volume()), h('div', heart, save, tool('ellipsis', 'Ещё', (event) => trackMenu(event, player.track), 'button.ghost.extra')))), words.host),
-    h('div.bottom', tool('sliders-vertical', 'Эквалайзер', tones.toggle), volume()), tones.host), list);
+    h('div.bottom', tool('sliders-vertical', 'Эквалайзер', tones.toggle), speakerButton(), volume()), tones.host), list);
   // The small player is dragged by any place, so the names lead nowhere there.
   const sign = () => artist.replaceChildren(...(document.body.classList.contains('mini') ? [player.track.artist] : artists(player.track)));
+  const origin = () => {
+    const service = serviceOf(player.track);
+    from.replaceChildren(mark(service), player.from?.title ?? SERVICES[service].full, ...there());
+  };
   const draw = () => {
     const { track } = player;
     if (!track || host.hidden) return;
@@ -308,12 +315,13 @@ export function full(host, { close, mini, screen }) {
     cover = fresh;
     name.replaceChildren(...title().filter(Boolean));
     sign();
-    from.replaceChildren(mark(serviceOf(track)), player.from?.title ?? SERVICES[serviceOf(track)].full);
+    origin();
     ahead.draw();
     words.load();
   };
   on('track marks', () => draw());
   on('mini', sign);
+  on('speaker', () => host.hidden || origin());
   on('queue', () => host.hidden || ahead.draw());
   on('time', () => host.hidden || words.follow());
   // The side buttons of a mouse close it as a step back, and that comes later.
